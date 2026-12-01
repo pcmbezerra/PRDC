@@ -108,3 +108,4 @@ O PRDC conecta-se diretamente a servidores Apache Guacamole via API REST e execu
   - Ideal para sessões de longa duração. Pressione `F11` para ocultar os menus e barras de status do PRDC. Para retornar, pressione `Esc` ou `F11`.
 - **Temas Claro e Escuro:**
   - Acesse o menu `Exibir > Tema` e escolha entre `Claro`, `Escuro` ou `Usar tema do Windows`. A aplicação adapta-se em tempo real sem necessidade de reinício.
+
