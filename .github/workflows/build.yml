@@ -1,10 +1,11 @@
 name: Build
 
+# Política LOCAL FIRST:
+# Builds, testes e regressões são executados prioritariamente em ambiente local.
+# Os gatilhos automáticos (push/pull_request) foram desabilitados para evitar
+# consumo desnecessário de cota; o workflow permanece disponível sob demanda
+# via workflow_dispatch para validação remota explícita.
 on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -26,5 +27,118 @@ jobs:
       - name: Restore
         run: dotnet restore PRDC.sln
 
-      - name: Build
+      - name: Build Release
+        id: build
         run: dotnet build PRDC.sln --configuration Release --no-restore
+
+      - name: Test Offline Regression Suite
+        shell: pwsh
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (Test-Path -LiteralPath "TestResults") {
+            Get-ChildItem -LiteralPath "TestResults" -Filter "*.trx" -File -ErrorAction SilentlyContinue | Remove-Item -Force
+          }
+          dotnet test `
+            --project tests/PRDC.Tests/PRDC.Tests.csproj `
+            --configuration Release `
+            --no-build `
+            --results-directory TestResults `
+            --minimum-expected-tests 108 `
+            --filter "TestCategory!=Environment" `
+            --report-trx `
+            --report-trx-filename "prdc-tests-$env:COMMIT_SHA.trx" `
+            --output Detailed
+
+      - name: Validate TRX Quality Gate
+        if: always() && steps.build.outcome == 'success'
+        shell: pwsh
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          MIN_EXPECTED_TESTS: "108"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $trxPath = Join-Path "TestResults" "prdc-tests-$env:COMMIT_SHA.trx"
+          $minExpected = [int]$env:MIN_EXPECTED_TESTS
+
+          if (-not (Test-Path -LiteralPath $trxPath)) {
+            $msg = "Quality Gate FAILED: Mandatory TRX report not found at '$trxPath'."
+            if ($env:GITHUB_STEP_SUMMARY) {
+              Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "### ❌ PRDC Quality Gate Failed`n$msg"
+            }
+            Write-Error $msg
+            exit 1
+          }
+
+          [xml]$trx = Get-Content -LiteralPath $trxPath
+          $outcome = [string]$trx.TestRun.ResultSummary.outcome
+          $c = $trx.TestRun.ResultSummary.Counters
+
+          if ($null -eq $c) {
+            Write-Error "Quality Gate FAILED: Missing <Counters> element in '$trxPath'."
+            exit 1
+          }
+
+          $total        = [int]$c.total
+          $executed     = [int]$c.executed
+          $passed       = [int]$c.passed
+          $failed       = [int]$c.failed
+          $errors       = [int]$c.error
+          $timeouts     = [int]$c.timeout
+          $aborted      = [int]$c.aborted
+          $inconclusive = [int]$c.inconclusive
+          $notRunnable  = [int]$c.notRunnable
+          $skipped      = [int]$c.notExecuted
+
+          $summary = @(
+            "### PRDC Test Quality Gate"
+            "- **Commit SHA:** ``$env:COMMIT_SHA``"
+            "- **TRX Artifact:** ``prdc-tests-$env:COMMIT_SHA.trx``"
+            "- **Run Outcome:** ``$outcome``"
+            ""
+            "| Metric | Count |"
+            "|---|---:|"
+            "| Total Discovered | $total |"
+            "| Executed | $executed |"
+            "| Passed | $passed |"
+            "| Failed | $failed |"
+            "| Errors / Timeouts / Aborted / Inconclusive / NotRunnable | $($errors + $timeouts + $aborted + $inconclusive + $notRunnable) |"
+            "| Skipped (NotExecuted) | $skipped |"
+          ) -join "`n"
+
+          Write-Host $summary
+          if ($env:GITHUB_STEP_SUMMARY) {
+            Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $summary
+          }
+
+          if ($outcome -ne "Completed") {
+            Write-Error "Quality Gate FAILED: Unexpected TRX outcome '$outcome' (expected 'Completed')."
+            exit 1
+          }
+
+          if ($total -lt $minExpected -or $executed -lt $minExpected) {
+            Write-Error "Quality Gate FAILED: Executed $executed/$total tests (minimum required: $minExpected)."
+            exit 1
+          }
+
+          if ($skipped -gt 0) {
+            Write-Error "Quality Gate FAILED: Mandatory tests were skipped (notExecuted=$skipped)."
+            exit 1
+          }
+
+          if ($failed -gt 0 -or $errors -gt 0 -or $timeouts -gt 0 -or $aborted -gt 0 -or $inconclusive -gt 0 -or $notRunnable -gt 0 -or $passed -ne $executed -or $passed -ne $total) {
+            Write-Error "Quality Gate FAILED: Non-passing tests detected (passed=$passed, executed=$executed, total=$total, failed=$failed, error=$errors, timeout=$timeouts, aborted=$aborted, inconclusive=$inconclusive, notRunnable=$notRunnable)."
+            exit 1
+          }
+
+          Write-Host "Quality Gate PASSED: $passed/$executed tests succeeded for commit $env:COMMIT_SHA."
+
+      - name: Upload Test Evidence (TRX)
+        if: always() && steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: prdc-test-results-${{ github.sha }}
+          path: TestResults/prdc-tests-${{ github.sha }}.trx
+          if-no-files-found: error
+          retention-days: 30

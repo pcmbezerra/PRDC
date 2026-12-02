@@ -128,6 +128,7 @@ internal sealed class MainForm : Form
     private bool _isRestoringWorkspace;
     private bool _isWorkspaceRecoveryMode;
     private bool _workspaceLoadedFromDisk;
+    private bool _ownedResourcesCleanedUp;
     private static readonly object FavoritesRootTag = new();
     private FavoriteManager _favoriteManager = new();
     private readonly SearchCatalogManager _searchCatalog = new();
@@ -280,7 +281,8 @@ internal sealed class MainForm : Form
         {
             _tree.Invalidate();
             InvalidateSessionTabHeaders();
-            if (_sessionTabs.SelectedTab?.Tag is RdpSession currentSession && currentSession.Context is not null)
+            UpdateSelection();
+            if (GetSelectedSessionTab()?.Tag is RdpSession currentSession && currentSession.Context is not null)
             {
                 IConnectionSource? sessionSource = _sources.FirstOrDefault(s => s.Id == currentSession.Context.SourceId);
                 if (sessionSource is not null)
@@ -288,7 +290,6 @@ internal sealed class MainForm : Form
                     _activeSource = sessionSource;
                 }
             }
-            UpdateSelection();
             UpdateCommands();
         };
         _sessionTabs.DrawItem += DrawSessionTab;
@@ -1376,7 +1377,10 @@ internal sealed class MainForm : Form
             if (node.Tag is RdgNode rdgNode && source.Roots.Any(r => ReferenceEquals(r.Element, rdgNode.Element)))
             {
                 _tree.SelectedNode = node;
-                node.EnsureVisible();
+                if (_tree.IsHandleCreated)
+                {
+                    node.EnsureVisible();
+                }
                 break;
             }
         }
@@ -1388,7 +1392,11 @@ internal sealed class MainForm : Form
         {
             if (treeNode.Tag is RdgNode node && node.Kind == RdgNodeKind.File && source.Roots.Any(r => ReferenceEquals(r.Element, node.Element)))
             {
-                treeNode.Text = GetTreeNodeText(node);
+                string updatedText = GetTreeNodeText(node);
+                if (!string.Equals(treeNode.Text, updatedText, StringComparison.Ordinal))
+                {
+                    treeNode.Text = updatedText;
+                }
                 break;
             }
         }
@@ -1834,7 +1842,7 @@ internal sealed class MainForm : Form
 
     private void DrawTreeNode(object? sender, DrawTreeNodeEventArgs eventArgs)
     {
-        if (eventArgs.Node is null || eventArgs.Bounds.Width <= 0 || eventArgs.Bounds.Height <= 0)
+        if (!IsHandleCreated || eventArgs.Node is null || eventArgs.Bounds.Width <= 0 || eventArgs.Bounds.Height <= 0)
         {
             return;
         }
@@ -1894,63 +1902,67 @@ internal sealed class MainForm : Form
             ? new Font(_tree.Font, FontStyle.Bold)
             : _tree.Font;
 
-        int measuredTextWidth = TextRenderer.MeasureText(
-            eventArgs.Graphics,
-            displayText,
-            drawFont,
-            Size.Empty,
-            TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
-        int boundsWidth = Math.Max(eventArgs.Bounds.Width, textOffset + measuredTextWidth + 4);
-        Rectangle nodeBounds = new(eventArgs.Bounds.Left, eventArgs.Bounds.Top, boundsWidth, eventArgs.Bounds.Height);
-
-        using (SolidBrush backgroundBrush = new(backColor))
+        try
         {
-            eventArgs.Graphics.FillRectangle(backgroundBrush, nodeBounds);
+            int measuredTextWidth = TextRenderer.MeasureText(
+                displayText,
+                drawFont,
+                Size.Empty,
+                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+            int boundsWidth = Math.Max(eventArgs.Bounds.Width, textOffset + measuredTextWidth + 4);
+            Rectangle nodeBounds = new(eventArgs.Bounds.Left, eventArgs.Bounds.Top, boundsWidth, eventArgs.Bounds.Height);
+
+            using (SolidBrush backgroundBrush = new(backColor))
+            {
+                eventArgs.Graphics.FillRectangle(backgroundBrush, nodeBounds);
+            }
+
+            if (favEntry is not null && customCircleColor.HasValue)
+            {
+                Rectangle circleBounds = new(
+                    nodeBounds.Left + 3,
+                    nodeBounds.Top + ((nodeBounds.Height - StatusCircleDiameter) / 2),
+                    StatusCircleDiameter,
+                    StatusCircleDiameter);
+                DrawStatusCircle(eventArgs.Graphics, circleBounds, customCircleColor.Value);
+            }
+            else if (node?.Kind == RdgNodeKind.Server)
+            {
+                Rectangle circleBounds = new(
+                    nodeBounds.Left + 3,
+                    nodeBounds.Top + ((nodeBounds.Height - StatusCircleDiameter) / 2),
+                    StatusCircleDiameter,
+                    StatusCircleDiameter);
+                DrawStatusCircle(eventArgs.Graphics, circleBounds, GetServerStatusColor(node.Element));
+            }
+
+            Rectangle textBounds = Rectangle.FromLTRB(
+                nodeBounds.Left + textOffset,
+                nodeBounds.Top,
+                nodeBounds.Right,
+                nodeBounds.Bottom);
+            TextRenderer.DrawText(
+                eventArgs.Graphics,
+                displayText,
+                drawFont,
+                textBounds,
+                foreColor,
+                TextFormatFlags.Left
+                    | TextFormatFlags.VerticalCenter
+                    | TextFormatFlags.SingleLine
+                    | TextFormatFlags.NoPrefix);
+
+            if ((eventArgs.State & TreeNodeStates.Focused) == TreeNodeStates.Focused)
+            {
+                ControlPaint.DrawFocusRectangle(eventArgs.Graphics, nodeBounds, foreColor, backColor);
+            }
         }
-
-        if (favEntry is not null && customCircleColor.HasValue)
+        finally
         {
-            Rectangle circleBounds = new(
-                nodeBounds.Left + 3,
-                nodeBounds.Top + ((nodeBounds.Height - StatusCircleDiameter) / 2),
-                StatusCircleDiameter,
-                StatusCircleDiameter);
-            DrawStatusCircle(eventArgs.Graphics, circleBounds, customCircleColor.Value);
-        }
-        else if (node?.Kind == RdgNodeKind.Server)
-        {
-            Rectangle circleBounds = new(
-                nodeBounds.Left + 3,
-                nodeBounds.Top + ((nodeBounds.Height - StatusCircleDiameter) / 2),
-                StatusCircleDiameter,
-                StatusCircleDiameter);
-            DrawStatusCircle(eventArgs.Graphics, circleBounds, GetServerStatusColor(node.Element));
-        }
-
-        Rectangle textBounds = Rectangle.FromLTRB(
-            nodeBounds.Left + textOffset,
-            nodeBounds.Top,
-            nodeBounds.Right,
-            nodeBounds.Bottom);
-        TextRenderer.DrawText(
-            eventArgs.Graphics,
-            displayText,
-            drawFont,
-            textBounds,
-            foreColor,
-            TextFormatFlags.Left
-                | TextFormatFlags.VerticalCenter
-                | TextFormatFlags.SingleLine
-                | TextFormatFlags.NoPrefix);
-
-        if (isFavRoot)
-        {
-            drawFont.Dispose();
-        }
-
-        if ((eventArgs.State & TreeNodeStates.Focused) == TreeNodeStates.Focused)
-        {
-            ControlPaint.DrawFocusRectangle(eventArgs.Graphics, nodeBounds, foreColor, backColor);
+            if (isFavRoot)
+            {
+                drawFont.Dispose();
+            }
         }
     }
 
@@ -2175,7 +2187,7 @@ internal sealed class MainForm : Form
         MarkChanged(source, "Item removido.");
     }
 
-    private void PopulateTree()
+    internal void PopulateTree()
     {
         _populatingTree = true;
         _tree.BeginUpdate();
@@ -2333,7 +2345,10 @@ internal sealed class MainForm : Form
         if (treeNode is not null)
         {
             _tree.SelectedNode = treeNode;
-            treeNode.EnsureVisible();
+            if (_tree.IsHandleCreated)
+            {
+                treeNode.EnsureVisible();
+            }
         }
     }
 
@@ -2685,12 +2700,44 @@ internal sealed class MainForm : Form
 
     private void OnFormClosed(object? sender, FormClosedEventArgs eventArgs)
     {
+        CleanupOwnedResources();
+    }
+
+    private void CleanupOwnedResources()
+    {
+        if (_ownedResourcesCleanedUp)
+        {
+            return;
+        }
+
+        _ownedResourcesCleanedUp = true;
         ThemeManager.ThemeChanged -= ApplyCurrentTheme;
+        _thumbnailTimer.Stop();
         _thumbnailTimer.Dispose();
+        _autoHideTimer.Stop();
         _autoHideTimer.Dispose();
+        _workspaceSaveDebounceTimer.Stop();
         _workspaceSaveDebounceTimer.Dispose();
+
+        if (_activeQuickOpenOverlay is not null && !_activeQuickOpenOverlay.IsDisposed)
+        {
+            _activeQuickOpenOverlay.CloseOverlay();
+            _activeQuickOpenOverlay.Dispose();
+        }
+        _activeQuickOpenOverlay = null;
+
         CloseAllSessions();
         ClearSources();
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            CleanupOwnedResources();
+        }
+
+        base.Dispose(disposing);
     }
 
     public bool IsFullScreen => _isFullScreen;
@@ -2922,7 +2969,10 @@ internal sealed class MainForm : Form
         if (target is not null)
         {
             _tree.SelectedNode = target;
-            target.EnsureVisible();
+            if (_tree.IsHandleCreated)
+            {
+                target.EnsureVisible();
+            }
             SetStatus($"Localizado na origem: {res.Source?.DisplayName}");
             return true;
         }
@@ -2977,7 +3027,10 @@ internal sealed class MainForm : Form
                 if (child.Tag is FavoriteEntry f && f.FavoriteId == favoriteId)
                 {
                     _tree.SelectedNode = child;
-                    child.EnsureVisible();
+                    if (_tree.IsHandleCreated)
+                    {
+                        child.EnsureVisible();
+                    }
                     break;
                 }
             }
@@ -3232,7 +3285,10 @@ internal sealed class MainForm : Form
         if (target is not null)
         {
             _tree.SelectedNode = target;
-            target.EnsureVisible();
+            if (_tree.IsHandleCreated)
+            {
+                target.EnsureVisible();
+            }
             SetStatus($"Localizado na origem: {entry.SourceDisplayName} ({entry.NodePath})");
             return true;
         }
@@ -3402,9 +3458,21 @@ internal sealed class MainForm : Form
         return session;
     }
 
+    private TabPage? GetSelectedSessionTab()
+    {
+        int selectedIndex = _sessionTabs.SelectedIndex;
+        if (selectedIndex < 0 || selectedIndex >= _sessionTabs.TabCount)
+        {
+            return null;
+        }
+
+        return _sessionTabs.TabPages[selectedIndex];
+    }
+
     private RdpSession? GetCommandSession()
     {
-        if (_sessionTabs.SelectedTab?.Tag is RdpSession currentSession)
+        TabPage? selectedTab = GetSelectedSessionTab();
+        if (selectedTab?.Tag is RdpSession currentSession)
         {
             return currentSession;
         }
@@ -3416,7 +3484,7 @@ internal sealed class MainForm : Form
             return selectedSession;
         }
 
-        return _sessionTabs.SelectedTab?.Tag as RdpSession;
+        return selectedTab?.Tag as RdpSession;
     }
 
     private static bool CanReconnectSession(RdpSession session)
@@ -3705,6 +3773,14 @@ internal sealed class MainForm : Form
         session.DetachStateChanged(OnRdpConnectionStateChanged);
         _sessions.Remove(session.ServerElement);
         _sessionTabs.TabPages.Remove(session.Page);
+        if (_sessionTabs.TabCount == 0)
+        {
+            _sessionTabs.SelectedIndex = -1;
+        }
+        else if (_sessionTabs.SelectedIndex < 0 || _sessionTabs.SelectedIndex >= _sessionTabs.TabCount)
+        {
+            _sessionTabs.SelectedIndex = _sessionTabs.TabCount - 1;
+        }
         if (ReferenceEquals(_thumbnail.Image, session.Thumbnail))
         {
             _thumbnail.Image = null;

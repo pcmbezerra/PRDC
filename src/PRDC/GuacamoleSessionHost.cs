@@ -1,3 +1,4 @@
+using System.Text;
 using Microsoft.Web.WebView2.Core;
 using Microsoft.Web.WebView2.WinForms;
 
@@ -5,6 +6,10 @@ namespace PRDC;
 
 internal sealed class GuacamoleSessionHost : UserControl
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(
+        encoderShouldEmitUTF8Identifier: false,
+        throwOnInvalidBytes: true);
+
     private const string RuntimeMissingMessage =
         "O Microsoft Edge WebView2 Runtime é necessário para abrir sessões do Apache Guacamole dentro do PRDC.";
 
@@ -187,7 +192,9 @@ internal sealed class GuacamoleSessionHost : UserControl
         ArgumentNullException.ThrowIfNull(baseUri);
 
         if (!baseUri.IsAbsoluteUri
-            || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+            || (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps)
+            || !string.IsNullOrEmpty(baseUri.UserInfo)
+            || HasUserInfoOrInvalidAuthority(baseUri.OriginalString.Trim(), out _))
         {
             return false;
         }
@@ -197,17 +204,37 @@ internal sealed class GuacamoleSessionHost : UserControl
             return false;
         }
 
-        if (string.Equals(candidateUriString, "about:blank", StringComparison.OrdinalIgnoreCase))
+        string trimmedCandidate = candidateUriString.Trim();
+        if (string.Equals(trimmedCandidate, "about:blank", StringComparison.OrdinalIgnoreCase))
         {
             return true;
         }
 
-        if (!Uri.TryCreate(candidateUriString, UriKind.Absolute, out Uri? candidateUri))
+        foreach (char c in trimmedCandidate)
+        {
+            if (char.IsControl(c))
+            {
+                return false;
+            }
+        }
+
+        if (!Uri.TryCreate(trimmedCandidate, UriKind.Absolute, out Uri? candidateUri))
         {
             return false;
         }
 
         if (candidateUri.Scheme != Uri.UriSchemeHttp && candidateUri.Scheme != Uri.UriSchemeHttps)
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrEmpty(candidateUri.UserInfo)
+            || HasUserInfoOrInvalidAuthority(trimmedCandidate, out ReadOnlySpan<char> rawPath))
+        {
+            return false;
+        }
+
+        if (!IsSafeNormalizedPath(rawPath) || !IsSafeNormalizedPath(candidateUri.AbsolutePath.AsSpan()))
         {
             return false;
         }
@@ -220,6 +247,169 @@ internal sealed class GuacamoleSessionHost : UserControl
             && candidateUri.Port == baseUri.Port
             && candidateUri.AbsolutePath.StartsWith(requiredPathPrefix, StringComparison.OrdinalIgnoreCase);
     }
+
+    private static bool HasUserInfoOrInvalidAuthority(string rawUri, out ReadOnlySpan<char> rawPath)
+    {
+        rawPath = ReadOnlySpan<char>.Empty;
+        int schemeSeparator = rawUri.IndexOf("://", StringComparison.Ordinal);
+        if (schemeSeparator <= 0)
+        {
+            return true;
+        }
+
+        ReadOnlySpan<char> afterScheme = rawUri.AsSpan(schemeSeparator + 3);
+        int authorityEnd = afterScheme.IndexOfAny(['/', '\\', '?', '#']);
+        ReadOnlySpan<char> authority = authorityEnd < 0 ? afterScheme : afterScheme[..authorityEnd];
+        if (authority.IsEmpty || authority.Contains('@'))
+        {
+            return true;
+        }
+
+        if (authorityEnd >= 0 && (afterScheme[authorityEnd] == '/' || afterScheme[authorityEnd] == '\\'))
+        {
+            ReadOnlySpan<char> fromPath = afterScheme[authorityEnd..];
+            int pathEnd = fromPath.IndexOfAny('?', '#');
+            rawPath = pathEnd < 0 ? fromPath : fromPath[..pathEnd];
+        }
+
+        return false;
+    }
+
+    private static bool IsSafeNormalizedPath(ReadOnlySpan<char> path)
+    {
+        if (path.IsEmpty)
+        {
+            return true;
+        }
+
+        if (path.Contains('\\'))
+        {
+            return false;
+        }
+
+        ReadOnlySpan<char> remaining = path;
+        while (!remaining.IsEmpty)
+        {
+            int slashIndex = remaining.IndexOf('/');
+            ReadOnlySpan<char> segment = slashIndex < 0 ? remaining : remaining[..slashIndex];
+            remaining = slashIndex < 0 ? ReadOnlySpan<char>.Empty : remaining[(slashIndex + 1)..];
+
+            if (segment.IsEmpty)
+            {
+                continue;
+            }
+
+            if (!IsSafePathSegment(segment))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsSafePathSegment(ReadOnlySpan<char> rawSegment)
+    {
+        string current = rawSegment.ToString();
+
+        const int maxDecodePasses = 3;
+        for (int pass = 0; pass <= maxDecodePasses; pass++)
+        {
+            foreach (char ch in current)
+            {
+                if (char.IsControl(ch) || ch is '/' or '\\')
+                {
+                    return false;
+                }
+            }
+
+            int semicolonIndex = current.IndexOf(';');
+            ReadOnlySpan<char> baseSegment = semicolonIndex >= 0
+                ? current.AsSpan(0, semicolonIndex)
+                : current.AsSpan();
+
+            if (baseSegment is "." or "..")
+            {
+                return false;
+            }
+
+            if (!current.Contains('%'))
+            {
+                return true;
+            }
+
+            if (pass == maxDecodePasses || !TryPercentDecodeUtf8Once(current, out string decoded))
+            {
+                return false;
+            }
+
+            current = decoded;
+        }
+
+        return false;
+    }
+
+    private static bool TryPercentDecodeUtf8Once(string input, out string decoded)
+    {
+        decoded = string.Empty;
+        byte[] buffer = new byte[Encoding.UTF8.GetMaxByteCount(input.Length)];
+        int byteCount = 0;
+
+        for (int i = 0; i < input.Length; i++)
+        {
+            char c = input[i];
+            if (c == '%')
+            {
+                if (i + 2 >= input.Length
+                    || !Uri.IsHexDigit(input[i + 1])
+                    || !Uri.IsHexDigit(input[i + 2]))
+                {
+                    return false;
+                }
+
+                int hi = FromHexDigit(input[i + 1]);
+                int lo = FromHexDigit(input[i + 2]);
+                buffer[byteCount++] = (byte)((hi << 4) | lo);
+                i += 2;
+            }
+            else if (c <= 0x7F)
+            {
+                buffer[byteCount++] = (byte)c;
+            }
+            else if (char.IsSurrogate(c))
+            {
+                if (i + 1 >= input.Length || !char.IsSurrogatePair(c, input[i + 1]))
+                {
+                    return false;
+                }
+
+                byteCount += StrictUtf8.GetBytes(input.AsSpan(i, 2), buffer.AsSpan(byteCount));
+                i++;
+            }
+            else
+            {
+                byteCount += StrictUtf8.GetBytes(input.AsSpan(i, 1), buffer.AsSpan(byteCount));
+            }
+        }
+
+        try
+        {
+            decoded = StrictUtf8.GetString(buffer, 0, byteCount);
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    private static int FromHexDigit(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'A' and <= 'F' => c - 'A' + 10,
+        >= 'a' and <= 'f' => c - 'a' + 10,
+        _ => 0
+    };
 
     internal static bool IsTunnelProtocolUri(Uri baseUri, string? requestUriString)
     {

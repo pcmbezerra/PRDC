@@ -1,6 +1,6 @@
 # PRDC Architecture & Engineering Reference (v1.4.0)
 
-PRDC is a focused, high-performance Remote Desktop connection manager for Windows built on .NET 10 (Windows Forms). It provides unified management for traditional RDCMan `.rdg` files and Apache Guacamole portals inside an enterprise-grade, persistent, multi-source workspace.
+PRDC is a focused Remote Desktop connection manager for Windows built on .NET 10 (Windows Forms). It provides unified management for traditional RDCMan `.rdg` files and Apache Guacamole portals inside a persistent, multi-source workspace.
 
 ---
 
@@ -8,7 +8,7 @@ PRDC is a focused, high-performance Remote Desktop connection manager for Window
 
 ```mermaid
 graph TD
-    UI[MainForm / UI Layer] --> WM[WorkspaceManager]
+    UI["MainForm / UI Layer (owns _sessions and _sessionTabs)"] --> WM[WorkspaceManager]
     UI --> FM[FavoriteManager]
     UI --> SCM[SearchCatalogManager]
     UI --> QO[QuickOpenOverlayForm]
@@ -23,7 +23,7 @@ graph TD
     RFS --> RDG[RdgDocument / XML]
     GIS --> GPM[GuacamolePortalManager]
     GPM --> GIC[GuacamoleInventoryCache]
-    GIC --> GCache[(Portals/{portalId}/inventory.json)]
+    GIC --> GCache["Portals/{portalId:N}/inventory.json"]
 
     FM --> SL[ServerLocator Engine]
     SL --> CS
@@ -32,10 +32,12 @@ graph TD
     GSE --> CS
     GSE --> FM
 
-    UI --> SC[SessionContext Isolation]
-    SC --> RDP[RdpClientHost: mstscax.dll ActiveX]
-    SC --> GUAC[GuacamoleSessionHost: WebView2]
+    UI --> RS["RdpSession (_sessions / TabPage owner)"]
+    RS --> SC[SessionContext Metadata Binding]
+    RS --> RDP[RdpClientHost: mstscax.dll ActiveX]
+    RS --> GUAC[GuacamoleSessionHost: WebView2]
     GUAC --> WVP[WebView2EnvironmentPool]
+    WVP --> WVCache["WebView2/portals/{portalId:N}/"]
 ```
 
 ---
@@ -43,89 +45,101 @@ graph TD
 ## 2. Core Architectural Boundaries
 
 ### 2.1. The `IConnectionSource` Contract
-`IConnectionSource` defines the foundational abstraction for any collection of remote endpoints:
+`IConnectionSource` defines the internal abstraction for any collection of remote endpoints:
 
 ```csharp
-public interface IConnectionSource
+internal interface IConnectionSource : IDisposable
 {
     Guid Id { get; }
     string DisplayName { get; }
     ConnectionSourceKind Kind { get; }
-    RdgDocument Document { get; }
-    IReadOnlyList<RdgNode> Roots { get; }
     bool IsDirty { get; }
     bool IsReadOnly { get; }
+    RdgDocument Document { get; }
+    IReadOnlyList<RdgNode> Roots => Document.Roots;
     IReadOnlyDictionary<XElement, GuacamoleConnectionReference> GuacamoleReferences { get; }
+    event EventHandler? DirtyChanged;
+
+    void Save();
+    void SaveAs(string filePath);
+    void MarkModified();
     void MarkClean();
 }
 ```
 
 Two concrete implementations exist:
-1. **`RdgFileSource`:** Represents a physical RDCMan `.rdg` document on disk. Tracks unsaved modifications, file paths, and handles load, save (`Ctrl+S`), and save-as operations. If a file is moved or deleted, it transitions to a graceful `IsMissing` state.
+1. **`RdgFileSource`:** Represents a physical or new RDCMan `.rdg` document. Tracks unsaved modifications, file paths, and handles load, save (`Ctrl+S`), and save-as operations. If a file is moved or deleted, it transitions to a graceful `IsMissing` state.
 2. **`GuacamoleInventorySource`:** Represents an imported Apache Guacamole portal. Associated with a canonical `PortalId`, it holds an in-memory `RdgDocument` projection alongside a dictionary mapping server XML elements to their `GuacamoleConnectionReference` parameters.
 
-### 2.2. Session Context Isolation (`SessionContext`)
-To prevent session cross-talk, memory leaks, and routing errors in a multi-source environment, each active session holds an immutable `SessionContext`:
+### 2.2. Session Ownership (`RdpSession`) and Context Isolation (`SessionContext`)
+To track originating sources reliably across concurrent RDG and Guacamole connections, `MainForm` maintains session ownership and attaches a `SessionContext` metadata object to each active `RdpSession`:
 
 ```csharp
-public sealed record SessionContext(
-    Guid SourceId,
-    string SourceDisplayName,
-    ConnectionSourceKind SourceKind,
-    Guid? PortalId = null,
-    string? NodePath = null,
-    string? ConnectionIdentifier = null);
+internal sealed class SessionContext
+{
+    public Guid SessionId { get; } = Guid.NewGuid();
+    public Guid SourceId { get; }
+    public string SourceDisplayName { get; internal set; }
+    public XElement ServerElement { get; }
+    public RdpSession Session { get; }
+}
 ```
 
-- When a connection is initiated (via double-click in the tree or through Quick Open), `MainForm` attaches the `SessionContext` to the session tab.
-- Native RDP sessions use `RdpClientHost` (`mstscax.dll`) with cascading dynamic COM fallback (MsRdpClient11 down to MsRdpClient6).
-- Guacamole sessions use `GuacamoleSessionHost` (Microsoft Edge WebView2).
+- **Actual Ownership in `1.4.0`:** `MainForm` owns the session collection `_sessions` (keyed by `XElement` via `ReferenceEqualityComparer`) and the UI containers (`_sessionTabs.TabPages`). Each `RdpSession` owns its `TabPage`, `Thumbnail`, and transport control (`RdpClientHost` or `GuacamoleSessionHost`).
+- **Context Binding:** When `MainForm.GetOrCreateSession` creates a session, it assigns `session.Context = new SessionContext(source.Id, source.DisplayName, server.Element, session)` so session lookups, source closing (`CloseSessionsForSource`), and tab-to-active-source synchronization remain isolated across homonymous servers from distinct origins.
+- Native RDP sessions use `RdpClientHost` (`mstscax.dll`) with cascading dynamic COM fallback (`MsRdpClient11` down to `MsRdpClient6`).
+- Guacamole sessions use `GuacamoleSessionHost` (Microsoft Edge WebView2) with fail-closed URI origin/path canonicalization (`IsAllowedUri`).
 
 ### 2.3. Shared WebView2 Environment Pool (`WebView2EnvironmentPool`)
-Apache Guacamole sessions communicate with `guacd` over WebSocket tunnels embedded in WebView2. Spawning independent browser environments for each tab wastes significant RAM and handles.
-`WebView2EnvironmentPool` maintains a pooled dictionary of `CoreWebView2Environment` instances keyed by portal ID, storing user data safely under `%LOCALAPPDATA%\PRDC\Portals\{portalId}\WebView2\`:
+Apache Guacamole sessions communicate with `guacd` over WebSocket tunnels embedded in WebView2. Spawning independent browser environments for each tab wastes RAM and OS handles.
+`WebView2EnvironmentPool` maintains a pooled dictionary of `CoreWebView2Environment` instances keyed by `PortalId`, storing user data under `%LOCALAPPDATA%\PRDC\WebView2\portals\{portalId:N}\` (with `WebView2EnvironmentProvider` providing the fallback/shared path `%LOCALAPPDATA%\PRDC\WebView2\` when `portalId == Guid.Empty`):
 - Initializes environments with `--no-proxy-server`.
-- Reuses browser processes efficiently across multiple concurrent Guacamole tabs.
-- Ensures total cookie and local storage isolation between different Guacamole portals.
+- Reuses browser processes across multiple concurrent Guacamole tabs within the same portal.
+- Isolates cookies (`GUAC_AUTH`), cache, and storage between different Guacamole portals.
 
 ---
 
 ## 3. Multi-Portal Guacamole Management (`GuacamolePortalManager`)
 
-Unlike legacy single-portal implementations, PRDC 1.4.0 manages any number of concurrent Guacamole connections:
-- **Canonical Storage:** Each portal is assigned a stable `Guid` and stores metadata (`portal.json`) and its inventory cache (`inventory.json`) under `%LOCALAPPDATA%\PRDC\Portals\{portalId}\`.
-- **Atomic Transactional Pipeline:** All inventory saves utilize hardware `WriteThrough`, `.tmp` file generation, in-memory structural validation, and atomic replacement via `File.Replace`.
-- **Defensive Limits:** Strict validation safeguards against malicious or malformed payloads (maximum 50 MB, maximum 64 tree depth levels, maximum 100,000 groups and connections).
+PRDC `1.4.0` manages multiple concurrent Guacamole portals:
+- **Canonical Storage:** Each portal is assigned a `Guid` (`PortalId`) and stores metadata (`portal.json`) and its inventory cache (`inventory.json`) under `%LOCALAPPDATA%\PRDC\Portals\{portalId:N}\`.
+- **Atomic Transactional Pipeline:** Inventory saves utilize `WriteThrough`, temporary `.tmp` file staging, round-trip validation, and atomic replacement via `File.Replace` (keeping `.bak` recovery support).
+- **Defensive Limits:** Structural validation guards against oversized or malformed payloads (maximum 50 MB file size, maximum 64 tree depth levels, maximum 100,000 groups and 100,000 connections).
 
 ---
 
 ## 4. Persistent Workspace Subsystem (`WorkspaceManager`)
 
-The workspace represents the complete operating state of PRDC:
+The workspace represents the persisted UI and source configuration of PRDC in `%LOCALAPPDATA%\PRDC\workspace.json`:
 
 ### 4.1. `workspace.json` Structure
 ```json
 {
   "schemaVersion": 1,
-  "workspaceId": "f7d3a241-...",
+  "workspaceId": "f7d3a241-0000-0000-0000-000000000000",
   "lastModifiedUtc": "2026-11-06T04:00:00Z",
   "sources": [
-    { "id": "...", "type": "RdgFile", "path": "C:\\infra\\prod.rdg", "displayName": "prod.rdg" },
-    { "id": "...", "type": "GuacamolePortal", "portalId": "...", "displayName": "Guac-Prod" }
+    { "type": "RdgFile", "id": "...", "path": "C:\\infra\\prod.rdg", "displayName": "prod.rdg" },
+    { "type": "GuacamolePortal", "id": "...", "portalId": "...", "displayName": "Guac-Prod" }
   ],
-  "favorites": [ ... ],
   "layout": {
     "window": { "x": 100, "y": 100, "width": 1280, "height": 800, "isMaximized": false },
-    "connectionPane": { "isVisible": true, "width": 280 }
+    "connectionPane": { "isVisible": true, "width": 280 },
+    "splitterDistance": 280
   },
-  "state": { "activeSourceId": "..." }
+  "state": { "activeSourceId": "..." },
+  "extensions": {
+    "favorites": [ ]
+  }
 }
 ```
 
+Favorites are persisted inside `extensions["favorites"]` via `FavoriteManager.ApplyToWorkspace` and `FavoriteManager.ExtractFromWorkspace` so forward schema compatibility is preserved cleanly.
+
 ### 4.2. Crash Recovery and Quarantine
-1. **Atomic Saving:** Written via `workspace.json.tmp` and atomic rename to guarantee consistency even during sudden OS power failure.
-2. **Quarantine:** If `workspace.json` becomes corrupt or contains truncated JSON, it is automatically moved to `workspace.json.corrupt.{timestamp}` and an empty workspace is booted without crashing.
-3. **Forward Schema Protection:** If a future schema version is encountered, PRDC enters Read-Only Recovery Mode to prevent data destruction.
+1. **Atomic Saving:** Written via temporary file staging and atomic replace/move (`WorkspaceManager.SaveWorkspace`).
+2. **Quarantine:** If `workspace.json` is empty, truncated, or contains invalid JSON, it is moved to `workspace.json.corrupt.{timestamp}` and an empty workspace is initialized cleanly.
+3. **Forward Schema Protection:** If `schemaVersion > CurrentSchemaVersion` (`1`), PRDC enters Read-Only Recovery Mode (`IsRecoveryMode = true`) to prevent overwriting newer schemas.
 
 ---
 
@@ -134,46 +148,51 @@ The workspace represents the complete operating state of PRDC:
 The Favorites subsystem provides quick access to connections spanning different `.rdg` files and Guacamole portals.
 
 ### 5.1. Resilient Server Resolution (`ServerLocator`)
-Favorites do not store hardcoded pointers. Instead, each `FavoriteEntry` carries a `ServerLocator`:
-- **Primary Resolution:** Resolves by exact `NodePath` (for RDG files) or `ConnectionIdentifier` (for Guacamole portals).
-- **Heuristic Fallback Resolution:** If a server was moved between groups or renamed within the source document, `ServerLocator` performs a fallback search matching by `HostName` and `OriginalDisplayName`.
-- **Custom Aliases (`CustomAlias`):** Users can assign custom display names (`F2`) to favorites without mutating the underlying `.rdg` document or portal inventory.
-- **Orphan Lifecycle:** If an entire source is removed or deleted from disk, favorites pointing to it transition to `FavoriteOrphanStatus.MissingSource` or `MissingNode`, marked visually in the tree without dropping the favorite reference.
+Each `FavoriteEntry` carries a `ServerLocator`:
+- **Primary Resolution:** Resolves by `NodePath` (for RDG files) or `ConnectionIdentifier`/`DataSource` (for Guacamole portals).
+- **Heuristic Fallback Resolution:** If a server was moved or renamed in an RDG file, `ServerLocator` searches by `HostName` + `OriginalDisplayName` (and unique `HostName`). For Guacamole portals, fallback matches by `DisplayName`.
+- **Custom Aliases (`CustomAlias`):** Users can assign custom display names (`F2` on a favorite node) without mutating the underlying `.rdg` document or portal inventory.
+- **Orphan Lifecycle:** If a source or server is unavailable, favorites transition to `FavoriteOrphanStatus.MissingSource` or `MissingNode`, rendered visually in the tree without losing the favorite entry.
 
 ---
 
 ## 6. Global Search & Quick Open Subsystem (`SearchCatalogManager`)
 
-The Quick Open subsystem (`Ctrl+P`) provides instantaneous navigation and connection capabilities.
+The Quick Open subsystem (`Ctrl+P`) provides fast search across open sources and favorites.
 
 ### 6.1. In-Memory Indexing
-`SearchCatalogManager` maintains a lightweight, flat index of `GlobalSearchEntry` records across all open sources and favorites:
-- Indexes display names, hostnames, IP addresses, group hierarchies, and origin names.
-- Automatically synchronized upon document loading, node addition/removal, or favorite changes.
+`SearchCatalogManager` maintains a source-partitioned in-memory index of `GlobalSearchEntry` records:
+- Indexes display names, hostnames/IP addresses, group hierarchy paths, source names, and favorite aliases.
+- Supports full build (`BuildCatalog`) and per-source incremental updates (`IndexSource`, `RebuildSource`, `RemoveSource`, `UpdateFavorite`).
 
 ### 6.2. Scoring and Ranking Algorithm
-Queries are tokenized by whitespace and evaluated against candidates using a weighted scoring model:
-- **Prefix Exact Match on Display Name:** Highest base priority.
-- **Multi-term Token Match:** Each token matching display name, host, or group hierarchy increases candidate score.
-- **Favorite Relevance Boost:** Entries marked as favorites receive a `+10,000` score bonus, ensuring they float to the top of matches.
-- **Performance:** Evaluates and ranks 20,000 servers in ~2.1 ms.
+Queries are tokenized by whitespace and evaluated using a weighted scoring model with a Min-Heap of size `K` (`O(N log K)`):
+- **Prefix and Exact Matching:** Prioritizes exact and prefix matches on display name and hostname.
+- **Multi-term Token Match:** Requires all query tokens to match the normalized search target across name, host, group path, or source display name.
+- **Favorite Relevance Boost:** Entries marked as favorites receive a `+10,000` bonus and appear first on empty queries.
+- **Measured Local Benchmark (Release x64, 20,000 synthetic connections):** Index build median `62.55 ms`; top-20 query search median `0.92 ms` (`P95 = 2.27 ms`).
 
 ### 6.3. Floating Overlay (`QuickOpenOverlayForm`)
-- Modalless, borderless overlay centered dynamically over `MainForm`.
-- Intercepts keyboard navigation: `Up`/`Down` keys for selection, `Enter` to connect directly via `ExecuteQuickOpenConnectAsync`, `Ctrl+Enter` to navigate to the origin in the tree via `ExecuteQuickOpenGoToSource`, and `Esc` to dismiss.
+- Non-modal, borderless overlay centered dynamically over `MainForm`.
+- Keyboard navigation: `Up`/`Down`/`PageUp`/`PageDown` for selection, `Enter` to connect directly via `ExecuteQuickOpenConnectAsync`, `Ctrl+Enter` to focus the server node in the tree via `ExecuteQuickOpenGoToSource`, and `Esc` to close.
 
 ---
 
-## 7. UI Threading & Performance Architecture
+## 7. UI Threading & Timers
 
-1. **Reentrancy Protection in Tab Resizing:** `UpdateSessionTabSizes` employs an `_updatingSessionTabSizes` guard and uses GDI `TextRenderer.MeasureText` directly, preventing `StackOverflowException` recursion loops.
-2. **Debounced Operations:** Window resize events and workspace auto-saving utilize debounce timers (150 ms to 300 ms) to eliminate UI stutter and disk thrashing.
-3. **Theme Management (`ThemeManager`):** Listens to Windows `WM_SETTINGCHANGE` messages to dynamically toggle between Dark and Light modes across all custom-rendered WinForms components (`MenuStrip`, `StatusStrip`, `TreeView`, `TabControl`, and dialogs).
+1. **Reentrancy Protection in Tab Resizing:** `UpdateSessionTabSizes` employs an `_updatingSessionTabSizes` guard and measures text with `TextRenderer.MeasureText`.
+2. **Timers:**
+   - Guacamole resize debounce (`_resizeDebounceTimer`): `250 ms` (`GuacamoleSessionHost`).
+   - Workspace auto-save debounce (`_workspaceSaveDebounceTimer`): `500 ms` (`MainForm`).
+   - Connection pane auto-hide timer (`_autoHideTimer`): `500 ms` (`MainForm`).
+   - Active RDP thumbnail refresh (`_thumbnailTimer`): `1000 ms` (`MainForm`).
+3. **Theme Management (`ThemeManager`):** Handles `WM_SETTINGCHANGE` / `WM_THEMECHANGED` for Light, Dark, and System themes across `MenuStrip`, `StatusStrip`, `TreeView`, `TabControl`, and dialogs, saving user selection in `%LOCALAPPDATA%\PRDC\settings.json`.
 
 ---
 
 ## 8. Security & Privacy Guarantees
 
 - **No Plaintext Credential Persistence:** Plaintext passwords, auth tokens, and private keys are never written to `workspace.json`, local caches, or logs.
-- **Isolated User Profiles:** Guacamole WebView2 profiles are strictly partitioned per portal under `%LOCALAPPDATA%\PRDC\Portals\{portalId}\WebView2\`.
+- **Isolated User Profiles:** Guacamole WebView2 profiles are partitioned per portal under `%LOCALAPPDATA%\PRDC\WebView2\portals\{portalId:N}\`.
+- **Fail-Closed Guacamole Navigation Filtering (`GuacamoleSessionHost.IsAllowedUri`):** Enforces scheme/host/port matching, rejects `UserInfo`/`@` in authority, validates normalized paths against traversal (including percent-encoded/UTF-8 and matrix segments), and isolates tunnel endpoints (`/api/session/tunnels/.../protocol` and `/api/tokens`).
 - **Native Security Controls:** Remote RDP sessions use the native Windows `mstscax.dll` credential dialogs and support CredSSP and NLA (Network Level Authentication).

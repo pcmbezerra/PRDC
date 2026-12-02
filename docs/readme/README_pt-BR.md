@@ -21,7 +21,7 @@
 > A fonte oficial do PRDC é [pcmbezerra/PRDC](https://github.com/pcmbezerra/PRDC).
 > O PRDC é um projeto independente, sem afiliação ou endosso da Microsoft.
 
-O PRDC organiza endpoints de Área de Trabalho Remota distribuídos em múltiplos arquivos `.rdg` (compatíveis com o RDCMan) e portais Apache Guacamole dentro de um workspace persistente unificado. Conexões `.rdg` tradicionais utilizam diretamente o controle ActiveX de Área de Trabalho Remota do Windows (`mstscax.dll`), enquanto conexões importadas de portais Apache Guacamole são abertas em abas de sessão do PRDC via Microsoft Edge WebView2 através do cliente web oficial do Guacamole e `guacd`.
+O PRDC `1.4.0` organiza endpoints de Área de Trabalho Remota distribuídos em múltiplos arquivos `.rdg` (compatíveis com o RDCMan) e portais Apache Guacamole dentro de um workspace persistente unificado. Conexões `.rdg` tradicionais utilizam diretamente o controle ActiveX de Área de Trabalho Remota do Windows (`mstscax.dll`), enquanto conexões importadas de portais Apache Guacamole são abertas em abas de sessão do PRDC via Microsoft Edge WebView2 através do cliente web oficial do Guacamole e `guacd`.
 
 ---
 
@@ -29,13 +29,13 @@ O PRDC organiza endpoints de Área de Trabalho Remota distribuídos em múltiplo
 
 - **Workspace Multi-RDG:** Abra, edite, gerencie e salve múltiplos arquivos `.rdg` simultaneamente na mesma janela.
 - **Integração Multi-Guacamole:** Autenticação e sincronização com múltiplos portais Apache Guacamole com cache transacional isolado no disco em `%LOCALAPPDATA%\PRDC\Portals\`.
-- **Workspace Persistente:** Gravação e restauração automática de origens abertas, estado da árvore, limites da janela e layout em `%LOCALAPPDATA%\PRDC\workspace.json`. Inclui recuperação tolerante a falhas com isolamento de backups de arquivos corrompidos.
+- **Workspace Persistente:** Gravação e restauração automática de origens abertas, favoritos globais (`extensions.favorites`), limites da janela e layout em `%LOCALAPPDATA%\PRDC\workspace.json`. Inclui recuperação tolerante a falhas com isolamento em quarentena de arquivos corrompidos.
 - **Favoritos Globais (`★ Favoritos`):** Coleção unificada de servidores prioritários no topo da árvore, independentemente da origem (`.rdg` ou portal Guacamole). Permite definir apelidos personalizados (`F2`), resolução heurística resiliente e sinalização visual de conexões órfãs.
-- **Busca Global e Quick Open (`Ctrl+P`):** Motor de indexação em memória de altíssimo desempenho capaz de pesquisar dezenas de milhares de servidores em menos de 3 milissegundos. Suporta buscas multitermo, bônus de relevância para favoritos, navegação por teclado, conexão direta (`Enter`) e navegação na árvore (`Ctrl+Enter`).
+- **Busca Global e Quick Open (`Ctrl+P`):** Motor de indexação em memória com mediana de ~0,92 ms (P95 ~2,27 ms) em 20.000 conexões sintéticas. Suporta buscas multitermo, bônus de relevância para favoritos, navegação por teclado, conexão direta (`Enter`) e navegação na árvore (`Ctrl+Enter`).
 - **Sessões Remotas Híbridas:**
   - **RDP Nativo (`mstscax.dll`):** Resolução dinâmica em cascata (MsRdpClient11 até MsRdpClient6) garantindo compatibilidade no Windows 10, Windows 11 e Windows Server (2016-2025).
-  - **Apache Guacamole (WebView2):** Abas de sessão isoladas gerenciadas por `WebView2EnvironmentPool`, monitoramento de saúde do túnel e redimensionamento dinâmico de resolução via sensores DOM nativos.
-- **Isolamento de Contexto (`SessionContext`):** Cada sessão aberta preserva o vínculo imutável com sua respectiva origem ou portal.
+  - **Apache Guacamole (WebView2):** Abas de sessão isoladas gerenciadas por `WebView2EnvironmentPool` (`%LOCALAPPDATA%\PRDC\WebView2\portals\{portalId:N}\`), monitoramento de saúde do túnel e redimensionamento dinâmico de resolução via sensores DOM nativos.
+- **Isolamento de Contexto (`SessionContext`):** Cada sessão aberta preserva metadados de contexto (`SessionId`, `SourceId`, `SourceDisplayName`, `ServerElement`) vinculando-a à respectiva origem ou portal.
 - **Temas Visuais:** Suporte integral aos temas Claro, Escuro e do Sistema do Windows, estendendo o Dark Mode para menus, árvore de navegação, abas e diálogos.
 - **Modo Tela Cheia (`F11`):** Visualização imersiva sem bordas com retorno transparente via `Esc` ou `F11`.
 - **Indicadores de Estado:** Indicadores coloridos por ponto (vermelho: desconectado, amarelo: conectando, verde: sessão ativa conectada, azul: sessões conectadas em segundo plano).
@@ -47,20 +47,26 @@ O PRDC organiza endpoints de Área de Trabalho Remota distribuídos em múltiplo
 | Atalho | Descrição |
 | :--- | :--- |
 | **`Ctrl+P`** | Abrir Busca Global / Quick Open |
-| **`Ctrl+D`** | Adicionar/remover servidor selecionado dos Favoritos |
-| **`Ctrl+G`** | Navegar até a origem do favorito selecionado |
+| **`Ctrl+D`** | Adicionar/remover servidor ou favorito selecionado dos Favoritos |
+| **`Ctrl+G`** | Navegar até a origem do favorito selecionado (ou Adicionar Grupo na árvore/menu Editar) |
+| **`Ctrl+A`** | Adicionar servidor no contêiner selecionado |
 | **`F2`** | Renomear item selecionado (ou definir apelido para favorito) |
+| **`Alt+Enter`** | Editar item selecionado |
+| **`Delete`** | Remover grupo, servidor ou favorito selecionado |
 | **`Ctrl+N`** | Criar um novo arquivo `.rdg` |
 | **`Ctrl+O`** | Abrir um arquivo `.rdg` existente no workspace |
 | **`Ctrl+S`** | Salvar alterações no documento ativo |
 | **`Ctrl+Shift+S`** | Salvar todos os documentos abertos no workspace |
 | **`Ctrl+Shift+G`** | Abrir diálogo de login do Apache Guacamole |
 | **`Ctrl+Shift+U`** | Atualizar inventário do portal Guacamole selecionado |
+| **`Ctrl+Shift+R`** | Reconectar a sessão remota ativa |
 | **`Ctrl+Shift+D`** | Desconectar a sessão remota ativa |
+| **`Ctrl+W`** | Fechar a aba de sessão atual |
 | **`F11`** | Alternar modo Tela Cheia |
 | **`Esc`** | Sair de Tela Cheia / Fechar o Quick Open |
-| **`Enter`** | (No Quick Open) Conectar diretamente ao servidor selecionado |
-| **`Ctrl+Enter`** | (No Quick Open ou Árvore) Focar e selecionar o servidor na árvore |
+| **`Enter`** | Conectar diretamente ao servidor selecionado (no Quick Open ou na árvore com foco) |
+| **`Ctrl+Enter`** | (No Quick Open) Focar e selecionar o servidor na árvore; (Janela principal) Conectar |
+| **`Alt+F4`** | Sair da aplicação |
 
 ---
 

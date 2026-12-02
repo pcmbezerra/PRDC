@@ -338,7 +338,10 @@ internal sealed class FavoriteManager
         {
             return _favorites.FirstOrDefault(f =>
                 string.Equals(f.SourceType, "RdgFile", StringComparison.OrdinalIgnoreCase) &&
-                (f.SourceId == sourceId || string.Equals(f.Locator.SourcePath, locator.SourcePath, StringComparison.OrdinalIgnoreCase)) &&
+                (f.SourceId == sourceId ||
+                 (!string.IsNullOrWhiteSpace(locator.SourcePath) &&
+                  !string.IsNullOrWhiteSpace(f.Locator.SourcePath) &&
+                  string.Equals(f.Locator.SourcePath, locator.SourcePath, StringComparison.OrdinalIgnoreCase))) &&
                 ((!string.IsNullOrEmpty(locator.NodePath) && string.Equals(f.Locator.NodePath, locator.NodePath, StringComparison.OrdinalIgnoreCase)) ||
                  (!string.IsNullOrEmpty(locator.HostName) && string.Equals(f.Locator.HostName, locator.HostName, StringComparison.OrdinalIgnoreCase))));
         }

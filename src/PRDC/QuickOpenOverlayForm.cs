@@ -228,6 +228,16 @@ internal sealed class QuickOpenOverlayForm : Form
         Close();
     }
 
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            ThemeManager.ThemeChanged -= OnThemeChanged;
+        }
+
+        base.Dispose(disposing);
+    }
+
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == Keys.Escape)

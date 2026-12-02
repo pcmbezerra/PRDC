@@ -6,6 +6,44 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-02
+
+### Added
+
+- **RFC-004 — Workspace Multiorigem & Persistente:**
+  - Contrato `IConnectionSource` para gestão desacoplada de origens documentais.
+  - Suporte concorrente a múltiplos arquivos `.rdg` (`RdgFileSource`), com salvamento individual (`Ctrl+S`), salvamento global (`Ctrl+Shift+S`) e fechamento isolado de origens.
+  - Suporte a múltiplos portais Apache Guacamole (`GuacamoleInventorySource`) com diretórios de cache isolados (`%LOCALAPPDATA%\PRDC\Portals\{portalId:N}\`).
+  - Persistência atômica de workspace em `%LOCALAPPDATA%\PRDC\workspace.json` preservando origens abertas, layout, limites de janela e estado de expansão da árvore, com quarentena automática de arquivos corrompidos (`workspace.json.corrupt.*`) e fallback somente-leitura para esquemas futuros.
+  - Vínculo de contexto de sessão (`SessionContext`: `SessionId`, `SourceId`, `SourceDisplayName`, `ServerElement`, `Session`) e pool compartilhado de ambientes WebView2 (`WebView2EnvironmentPool`) isolado por portal em `%LOCALAPPDATA%\PRDC\WebView2\portals\{portalId:N}\`.
+- **RFC-005 — Favoritos Globais:**
+  - Nó raiz unificado `★ Favoritos` no topo da árvore de conexões, persistido em `workspace.json` (`extensions.favorites`).
+  - Resolução resiliente em dois níveis (`ServerLocator`), apelidos personalizados (`F2` / `FavoriteAliasDialog`), detecção de favoritos órfãos (`FavoriteOrphanStatus`) e atalhos `Ctrl+D`, `Ctrl+G`, `F2`.
+- **RFC-006 — Busca Global / Quick Open (`Ctrl+P`):**
+  - Indexador em memória particionado por origem (`SearchCatalogManager`) com seleção Top-K via Min-Heap, busca multitermo, bônus de relevância para favoritos e overlay flutuante não-modal (`QuickOpenOverlayForm`) com suporte aos temas Claro e Escuro.
+- **Quality Baseline — Suíte Automatizada (`tests/PRDC.Tests`):**
+  - Fundação de testes versionada em `.NET 10` (`MSTest.Sdk 4.5.3` + `Microsoft.Testing.Platform 2.5.3`) com isolamento completo em `%TEMP%\PRDC.Tests` (`IsolatedTestEnvironment`) e geração de relatórios `.trx`.
+  - Suíte determinística offline com **108 testes obrigatórios** (unitários de domínio/persistência, segurança URI, dataset de 20.000 conexões e integração STA WinForms de `MainForm`, Workspace, Favoritos, Quick Open, `SessionContext` e descarte).
+- **Quality Baseline — Benchmarks Reproduzíveis (`tools/PRDC.Benchmarks`):**
+  - Harness reproduzível em Release x64 sem dependências externas, medindo startup de processo (cache de SO aquecido), startup in-process de `MainForm`, `PopulateTree` (10.000 nós de servidor), indexação/busca global (20.000 conexões), `QuickOpenOverlayForm` e perfil de memória.
+- **Governança de CI/CD (LOCAL FIRST) e Homologação:**
+  - Quality Gate automatizado em `.github/workflows/build.yml` validando compilação Release, mínimo esperado de testes (`108`), ausência de skips/falhas via `.trx` e upload de evidências, operando sob demanda via `workflow_dispatch`.
+  - Checklist estruturado de homologação para Windows x64 real em [`docs/project/PRDC_HOMOLOGATION_CHECKLIST_v1.4.0.md`](docs/project/PRDC_HOMOLOGATION_CHECKLIST_v1.4.0.md), com homologação manual aprovada pelo mantenedor em **02/12/2026**.
+
+### Changed
+
+- Evolução da arquitetura de documento único para Workspace Multiorigem (`IConnectionSource`) e suporte a empacotamento framework-dependent e self-contained single-file em Windows x64.
+
+### Fixed
+
+- **BUG-01 (`FavoriteManager.FindExistingFavorite`):** Proteção contra colisão indevida de favoritos entre documentos `.rdg` não salvos em disco (`FilePath == null`).
+- **BUG-02 e BUG-03 (`GuacamoleSessionHost.IsAllowedUri`):** Validação fail-closed em nível de segmento UTF-8 contra path traversal percent-encoded (incluindo matrizes `..;` e múltiplos passes de decodificação), rejeição de `UserInfo` e `@` vazio na autoridade (candidata e base) e tratamento seguro de surrogates UTF-16.
+- **BUG-04 (`MainForm.Dispose` / `CleanupOwnedResources`):** Garantia idempotente de desinscrição em `ThemeManager.ThemeChanged`, parada/descarte de timers, fechamento de sessões e limpeza de origens mesmo quando `Dispose()` é chamado diretamente sem `Show()`/`Close()`.
+- **BUG-05 (`QuickOpenOverlayForm.Dispose`):** Garantia de desinscrição de `ThemeManager.ThemeChanged` no descarte direto do overlay.
+- **BUG-06 (`MainForm.CloseSession` / `GetCommandSession`):** Normalização segura de `_sessionTabs.SelectedIndex` ao encerrar sessões quando o controle de abas ainda não possui handle nativo.
+- **BUG-07 (`MainForm.DrawTreeNode` / `EnsureVisible`):** Prevenção de exceção GDI+ (`ExternalException 0x80004005`) quando eventos da árvore ocorrem sem handle criado do formulário.
+- **BUG-08 (`MainForm._sessionTabs.SelectedIndexChanged`):** Preservação da atualização de `_activeSource` pela aba de sessão selecionada sem sobrescrita por `UpdateSelection()`.
+
 ## [1.4.0-RC1] - 2026-11-06
 
 ### Added
@@ -13,45 +51,47 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **RFC-004 — Workspace Multiorigem & Persistente:**
   - Contrato de abstração `IConnectionSource` para gestão desacoplada de origens documentais.
   - Suporte concorrente a múltiplos arquivos `.rdg` (`RdgFileSource`), com salvamento individual (`Ctrl+S`), salvamento global (`Ctrl+Shift+S`) e fechamento isolado de origens.
-  - Suporte a múltiplos portais Apache Guacamole (`GuacamoleInventorySource`) com diretórios de cache locais isolados (`%LOCALAPPDATA%\PRDC\Portals\{portalId}\`).
+  - Suporte a múltiplos portais Apache Guacamole (`GuacamoleInventorySource`) com diretórios de cache locais isolados (`%LOCALAPPDATA%\PRDC\Portals\{portalId:N}\`).
   - Persistência atômica de workspace em `%LOCALAPPDATA%\PRDC\workspace.json` preservando origens abertas, layout, limites de janela e estado de expansão da árvore.
   - Pipeline de recuperação tolerante a falhas com quarentena automática de workspaces corrompidos (`workspace.json.corrupt.*`) e fallback seguro para modo somente-leitura em esquemas futuros.
-  - Vínculo imutável de contexto de execução por sessão (`SessionContext`) garantindo roteamento transparente para o host correto (`RdpClientHost` ou `GuacamoleSessionHost`).
-  - Gerenciador compartilhado de instâncias WebView2 (`WebView2EnvironmentPool`) com isolamento por portal e reuso eficiente de processos do Microsoft Edge.
+  - Vínculo de contexto de execução por sessão (`SessionContext`) associando `SessionId`, `SourceId`, `SourceDisplayName`, `ServerElement` e `RdpSession`.
+  - Gerenciador compartilhado de instâncias WebView2 (`WebView2EnvironmentPool`) com isolamento por portal em `%LOCALAPPDATA%\PRDC\WebView2\portals\{portalId:N}\` e reuso eficiente de processos do Microsoft Edge.
 
 - **RFC-005 — Favoritos Globais:**
-  - Camada de acesso rápido unificada através do nó raiz `★ Favoritos` no topo da árvore de conexões.
+  - Camada de acesso rápido unificada através do nó raiz `★ Favoritos` no topo da árvore de conexões, persistida em `workspace.json` (`extensions.favorites`).
   - Mecanismo de resolução resiliente em dois níveis (`ServerLocator`): primário (por `NodePath` ou `ConnectionIdentifier`) e secundário/heurístico (por correspondência de `HostName` e `DisplayName`).
   - Suporte a apelidos personalizados (`CustomAlias`) preservados de forma independente do nome do servidor de origem (`F2` / `FavoriteAliasDialog`).
   - Tratamento visual e funcional de conexões órfãs (`FavoriteOrphanStatus`), detectando automaticamente origens ausentes ou servidores excluídos sem quebrar a árvore.
-  - Atalhos de teclado dedicados: `Ctrl+D` (alternar favorito), `F2` (renomear/definir apelido), `Ctrl+G` (navegar até o nó de origem).
+  - Atalhos de teclado dedicados: `Ctrl+D` (alternar favorito), `F2` (renomear favorito ou editar nó), `Ctrl+G` (navegar até o nó de origem quando selecionado um favorito).
 
 - **RFC-006 — Busca Global / Quick Open (`Ctrl+P`):**
-  - Motor de busca instantâneo em memória (`SearchCatalogManager`) capaz de indexar e consultar mais de 20.000 servidores em menos de 3 ms.
+  - Motor de busca em memória (`SearchCatalogManager`) indexando e consultando bases de 20.000 conexões em poucos milissegundos.
   - Algoritmo de ranqueamento determinístico ponderado por correspondência de prefixo, termos múltiplos (ex.: `sql prod`), correspondência em grupo/caminho, com bônus de relevância para servidores favoritados.
   - Interface visual flutuante sem bordas (`QuickOpenOverlayForm`) acionada globalmente por `Ctrl+P`.
-  - Navegação fluida por teclado (`Setas`, `Enter` para conexão imediata, `Ctrl+Enter` para foco e seleção na árvore, `Esc` para fechar).
+  - Navegação fluida por teclado (`Setas`, `Enter` para conexão imediata, `Ctrl+Enter` no overlay para foco e seleção na árvore, `Esc` para fechar).
   - Suporte total aos temas Claro e Escuro da aplicação.
 
 ### Changed
 
 - Migração da arquitetura de documento único para Workspace Multiorigem.
-- Otimização do carregamento da árvore (`PopulateTree`) com redução de tempo de renderização de 1.098 ms para 17 ms em 10.000 servidores.
 - Atualização da versão do produto para `1.4.0-rc1` com suporte a compilação self-contained single-file.
 
 ### Fixed
 
-- **Reentrância de Redimensionamento de Abas (`UpdateSessionTabSizes`):** Correção de ciclo recursivo no redimensionamento de `_sessionTabs` com adição de trava reentrante (`_updatingSessionTabSizes`) e substituição de alocações gráficas GDI por medição estática via `TextRenderer.MeasureText`.
+- **Reentrância de Redimensionamento de Abas (`UpdateSessionTabSizes`):** Correção de ciclo recursivo no redimensionamento de `_sessionTabs` com adição de trava reentrante (`_updatingSessionTabSizes`) e medição via `TextRenderer.MeasureText`.
 - **Compatibilidade ActiveX RDP (mstscax.dll):** Estabilização do fallback em cascata dinâmico de versões de cliente RDP COM em ambientes legados e virtualizados.
 
-### Performance
+### Performance (Registro Histórico Pré-Baseline — Não Revalidado)
 
-- **Warm Startup:** 118.75 ms (< 250 ms SLA).
-- **Cold Startup:** 120.76 ms (< 1500 ms SLA).
-- **PopulateTree (10k nós):** 17.27 ms (melhoria de 98,4% sobre a baseline v1.2.2).
-- **Busca Global em 20k nós:** 2.12 ms (< 5 ms SLA).
-- **Abertura do Quick Open:** 1.63 ms (< 30 ms SLA).
-- **Total de Testes Aprovados:** 488/488 (100% de aprovação sem falhas).
+> [!NOTE]
+> As métricas e contagens listadas abaixo na época da `1.4.0-RC1` pertencem ao registro histórico anterior à criação da suíte versionada (`tests/PRDC.Tests`) e do harness reproduzível (`tools/PRDC.Benchmarks`), não tendo sido reproduzidas com os projetos originais de teste/benchmark daquela fase. Os números atuais reproduzíveis constam em `docs/project/PRDC_MASTER_CONTEXT_v1.4.0.md`.
+
+- **Warm Startup (histórico):** 118.75 ms.
+- **Cold Startup (histórico):** 120.76 ms.
+- **PopulateTree (10k nós, histórico):** 17.27 ms (reportado na RC1; medição atual reproduzível com todos os 10.000 nós expandidos: ~961 ms mediana).
+- **Busca Global em 20k nós (histórico):** 2.12 ms (medição atual reproduzível: 0.92 ms mediana, P95 2.27 ms).
+- **Abertura do Quick Open (histórico):** 1.63 ms (medição atual reproduzível incluindo filtro em 20k conexões: 28.83 ms mediana).
+- **Total de Testes Históricos Reportados (não reproduzido no repositório):** 488/488.
 
 ## [1.2.2] - 2026-11-01
 
@@ -142,8 +182,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - ActiveX cleanup no longer raises a JIT exception when its COM wrapper was already released.
 
-[Unreleased]: https://github.com/pcmbezerra/PRDC/compare/v1.2.0...HEAD
-[1.2.0]: https://github.com/pcmbezerra/PRDC/compare/v1.1.0...v1.2.0
-[1.1.0]: https://github.com/pcmbezerra/PRDC/compare/v1.0.2...v1.1.0
+[Unreleased]: https://github.com/pcmbezerra/PRDC/compare/v1.4.0...HEAD
+[1.4.0]: https://github.com/pcmbezerra/PRDC/compare/v1.4.0-rc1...v1.4.0
+[1.4.0-RC1]: https://github.com/pcmbezerra/PRDC/compare/v1.2.2...v1.4.0-rc1
+[1.2.2]: https://github.com/pcmbezerra/PRDC/compare/v1.2.0...v1.2.2
+[1.2.0]: https://github.com/pcmbezerra/PRDC/compare/v1.0.2...v1.2.0
 [1.0.2]: https://github.com/pcmbezerra/PRDC/compare/3540546...v1.0.2
 [1.0.0]: https://github.com/pcmbezerra/PRDC/commits/3540546

@@ -11,20 +11,26 @@ O PRDC foi projetado para permitir operação rápida orientada a teclado:
 | Atalho | Ação | Contexto de Uso |
 | :--- | :--- | :--- |
 | **`Ctrl+P`** | Abrir Busca Global / Quick Open | Global em qualquer tela da aplicação |
-| **`Ctrl+D`** | Adicionar / Remover dos Favoritos | Servidor selecionado na árvore de conexões |
-| **`Ctrl+G`** | Ir para a Origem do Servidor | Nó selecionado dentro de `★ Favoritos` |
-| **`F2`** | Renomear / Definir Apelido Amigável | Servidor, grupo ou favorito selecionado |
+| **`Ctrl+D`** | Adicionar / Remover dos Favoritos | Servidor ou favorito selecionado na árvore |
+| **`Ctrl+G`** | Ir para a Origem (em Favorito) / Adicionar Grupo | Na árvore: favorito → ir para origem; nó normal / menu Editar → adicionar grupo |
+| **`Ctrl+A`** | Adicionar Servidor | Menu Editar / árvore |
+| **`F2`** | Renomear / Definir Apelido ou Editar Nó | Favorito (apelido) ou grupo/servidor selecionado na árvore |
+| **`Alt+Enter`** | Editar Item Selecionado | Menu Editar (arquivo, grupo, servidor ou favorito) |
+| **`Delete`** | Remover Grupo, Servidor ou Favorito | Item selecionado na árvore |
 | **`Ctrl+N`** | Criar Novo Arquivo RDG | Menu Arquivo |
 | **`Ctrl+O`** | Abrir Arquivo RDG no Workspace | Menu Arquivo |
 | **`Ctrl+S`** | Salvar Documento Ativo | Menu Arquivo |
 | **`Ctrl+Shift+S`** | Salvar Todos os Documentos Abertos | Menu Arquivo |
 | **`Ctrl+Shift+G`** | Fazer Login no Apache Guacamole | Menu Arquivo |
-| **`Ctrl+Shift+U`** | Atualizar Inventário Guacamole | Portal Guacamole selecionado |
-| **`Ctrl+Shift+D`** | Desconectar Sessão Remota Ativa | Aba de sessão ativa |
+| **`Ctrl+Shift+U`** | Atualizar Inventário Guacamole | Menu Arquivo (portal selecionado ou ativo) |
+| **`Ctrl+Shift+R`** | Reconectar Sessão | Menu Sessão |
+| **`Ctrl+Shift+D`** | Desconectar Sessão Remota Ativa | Menu Sessão |
+| **`Ctrl+W`** | Fechar Aba de Sessão Atual | Menu Sessão |
 | **`F11`** | Alternar Modo Tela Cheia | Global |
 | **`Esc`** | Fechar Quick Open ou Sair de Tela Cheia | Overlay de busca ou tela cheia ativa |
-| **`Enter`** | Conectar Imediatamente | Quick Open (`Ctrl+P`) |
-| **`Ctrl+Enter`** | Localizar e Selecionar na Árvore | Quick Open (`Ctrl+P`) ou árvore |
+| **`Enter`** | Conectar ao Item Selecionado | Quick Open (`Ctrl+P`) ou árvore de conexões com foco |
+| **`Ctrl+Enter`** | Localizar na Árvore (no Quick Open) / Conectar (na janela principal) | No Quick Open (`Ctrl+P`): ir para origem; no Menu Sessão: conectar |
+| **`Alt+F4`** | Sair da Aplicação | Menu Arquivo |
 
 ---
 
@@ -72,7 +78,7 @@ O Quick Open permite localizar e abrir qualquer conexão em microssegundos sem n
   - Pressione `Ctrl+P` para abrir a caixa flutuante.
   - Digite termos parciais separados por espaço. Exemplos:
     - `banco prod`: localiza conexões que contenham "banco" e "prod" no nome ou no grupo.
-    - `10.10.1`: localiza servidores pelo endereço IP ou DNS.
+    - `192.0.2`: localiza servidores pelo endereço IP ou DNS.
     - `guac linux`: localiza servidores Linux hospedados em portais Guacamole.
   - Servidores favoritados recebem prioridade máxima no ranqueamento e aparecem no topo.
 - **Ações Imediatas:**
