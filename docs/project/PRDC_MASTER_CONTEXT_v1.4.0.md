@@ -8,10 +8,10 @@
 
 | Campo | Valor |
 |---|---|
-| **Versão atual** | `PRDC 1.4.0` (preparada para publicação; tag pretendida `v1.4.0`) |
-| **Commit base (`HEAD` / tag RC1)** | `3f55d90` (tag `v1.4.0-rc1` em `dbc497e`) + alterações locais consolidadas aguardando commit |
-| **Status** | Homologação manual aprovada pelo mantenedor em `02/12/2026`; **pronta para commit, empacotamento definitivo e publicação autorizada** |
-| **Feature Freeze** | **ATIVO até publicação autorizada** (`RFC-007` permanece bloqueada até conclusão da release `1.4.0`) |
+| **Versão atual** | `PRDC 1.4.0` (release estável publicada — tag `v1.4.0` em `f1f2582`) |
+| **Release GitHub** | [v1.4.0](https://github.com/pcmbezerra/PRDC/releases/tag/v1.4.0) |
+| **Status** | **Release estável `1.4.0` publicada** |
+| **Feature Freeze** | **ENCERRADO** (após publicação confirmada da `v1.4.0`; `RFC-007` elegível para início mediante autorização) |
 | **Política de CI/Execução** | **LOCAL FIRST** (`.github/workflows/build.yml` restrito a `workflow_dispatch`) |
 
 ---
@@ -291,8 +291,8 @@ O arquivo `workspace.json` **não armazena**:
 
 ## 8. Roadmap Pós-1.4.0
 
-> [!IMPORTANT]
-> Todos os itens abaixo permanecem **bloqueados durante o Feature Freeze da `1.4.0`**. A `RFC-007` somente pode ser iniciada após commit/consolidação desta baseline e conclusão da homologação em Windows x64 real. Os ajustes estruturais `BUG-04` a `BUG-08` entregam a base de descarte, abas e `SessionContext` mais segura para essa evolução futura.
+> [!NOTE]
+> Com a publicação da release estável `PRDC 1.4.0` (`v1.4.0`), o Feature Freeze foi **encerrado**. O início da implementação de qualquer RFC abaixo (a começar pela `RFC-007`) depende de autorização explícita do mantenedor. Os ajustes estruturais `BUG-04` a `BUG-08` entregam a base de descarte, abas e `SessionContext` estabilizada para essa evolução.
 
 ### 8.1 RFC-007: Multi-Window & Tab Management
 
@@ -750,7 +750,7 @@ As decisões devem priorizar simplicidade, evidências, estabilidade, segurança
 
 | Indicador | Resultado |
 |---|---|
-| **Versão** | `PRDC 1.4.0` (`PRDC.csproj` atualizado; tag pretendida `v1.4.0`) |
+| **Versão** | `PRDC 1.4.0` (`v1.4.0` publicada em `f1f2582`) |
 | **Testes automatizados offline** | **108/108 aprovados** em execuções consecutivas (MTP 2.5.3 / TRX válido) |
 | **Registro histórico não reproduzido** | 488/488 reportados pré-RC1 (sem suíte/relatório histórico no repositório) |
 | **Build** | Release x64 (`PRDC.sln`) |
@@ -758,14 +758,14 @@ As decisões devem priorizar simplicidade, evidências, estabilidade, segurança
 | **Warnings de build** | 0 (`NU1900` resolvido via NuGet Audit online local) |
 | **NuGet Audit (diretas e transitivas)** | 0 vulnerabilidades nos 3 projetos (`PRDC`, `PRDC.Tests`, `PRDC.Benchmarks`) |
 | **Homologação manual (`02/12/2026`)** | **APROVADA pelo mantenedor** (RDP ActiveX, Guacamole, Workspace, Sessões, Interface/Performance, DPI/Múltiplos Monitores, Liberação de recursos, FD e SC) |
-| **Feature Freeze** | **ATIVO até conclusão da publicação autorizada** |
-| **Status** | Pronta para commit consolidado, empacotamento definitivo e publicação da tag `v1.4.0` |
+| **Artefatos publicados (`v1.4.0`)** | `PRDC-v1.4.0-win-x64.zip`, `PRDC-v1.4.0-win-x64-self-contained.zip` e `SHA256SUMS.txt` |
+| **Feature Freeze** | **ENCERRADO** (após publicação confirmada em `02/12/2026`) |
+| **Status** | Release estável `1.4.0` publicada; repositório liberado para planejamento/início autorizado da `RFC-007` |
 
-### 12.1 Pendências para publicação da versão 1.4.0
+### 12.1 Próximo Ciclo (Pós-1.4.0)
 
-1. Commit autorizado na branch `main` com a relação final de arquivos elegíveis (incluindo `docs/project/`).
-2. Geração dos pacotes definitivos (`PRDC-v1.4.0-win-x64.zip` e `PRDC-v1.4.0-win-x64-self-contained.zip`) e `SHA256SUMS.txt` a partir do commit final, com validação de execução.
-3. Criação/push da tag `v1.4.0` e publicação da GitHub Release com release notes e checksums (após o que o Feature Freeze poderá ser formalmente encerrado para início da `RFC-007`).
+1. `PRDC 1.4.0` publicada e encerrada como baseline estável.
+2. Próxima evolução prevista no roadmap: `RFC-007` (Multi-Window & Tab Management), iniciando por PoC técnica isolada quando autorizada pelo mantenedor.
 
 ---
 

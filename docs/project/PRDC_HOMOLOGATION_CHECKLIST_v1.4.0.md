@@ -1,6 +1,6 @@
 # PRDC v1.4.0 — Checklist de Homologação em Windows x64 Real
 
-> **Status da Release:** `PRDC 1.4.0` (preparada para publicação após aprovação da homologação manual em `02/12/2026`; **Feature Freeze ATIVO até conclusão da publicação autorizada**).
+> **Status da Release:** `PRDC 1.4.0` — **PUBLICADA (`v1.4.0` em `f1f2582`); Feature Freeze ENCERRADO em `02/12/2026`**.
 > **Premissa:** Não utilizar dados ou arquivos `.rdg` reais de produção nem credenciais pessoais no repositório. Executar exclusivamente em endpoints autorizados.
 
 ---
@@ -126,7 +126,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 Get-FileHash artifacts/PRDC-v1.4.0-win-x64.zip, artifacts/PRDC-v1.4.0-win-x64-self-contained.zip -Algorithm SHA256 | Format-Table -AutoSize
 ```
 
-- [ ] Regerar os hashes `SHA-256` finais a partir do commit taggeado `v1.4.0` e publicar `SHA256SUMS.txt` junto aos ZIPs.
+- [x] Regerar os hashes `SHA-256` finais a partir do commit taggeado `v1.4.0` (`f1f2582`) e publicar `SHA256SUMS.txt` junto aos ZIPs (`PRDC-v1.4.0-win-x64.zip`: `3FAC40AB15E8CDFDD2B553F99AE8F2087DCF4BA657DA248321C40A156EFDB7D0`; `PRDC-v1.4.0-win-x64-self-contained.zip`: `A420AD238F075ABEBCC542EEB1E6200BC039084B044BF7216DCDC7963C223C54`).
 - [x] Ausência de arquivos de teste, logs ou dados locais validada na estrutura dos ZIPs candidatos RC1.
 
 ---
@@ -144,4 +144,4 @@ Get-FileHash artifacts/PRDC-v1.4.0-win-x64.zip, artifacts/PRDC-v1.4.0-win-x64-se
   - `[x]` Liberação de recursos
   - `[x]` Pacote framework-dependent
   - `[x]` Pacote self-contained
-- **Resultado Final:** `[x] APROVADO PARA RELEASE 1.4.0` (aguardando apenas commit, geração dos pacotes definitivos `1.4.0`, tag `v1.4.0` e publicação autorizada pelo mantenedor).
+- **Resultado Final:** `[x] APROVADO E PUBLICADO — RELEASE v1.4.0` ([GitHub Release](https://github.com/pcmbezerra/PRDC/releases/tag/v1.4.0)).
