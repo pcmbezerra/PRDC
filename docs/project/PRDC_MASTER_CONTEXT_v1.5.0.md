@@ -8,9 +8,11 @@
 
 | Campo | Valor |
 |---|---|
-| **Versão preparada** | `PRDC 1.5.0` *(aguardando commit consolidado, geração definitiva dos pacotes e publicação da tag `v1.5.0`)* |
-| **Última release publicada** | [v1.4.0](https://github.com/pcmbezerra/PRDC/releases/tag/v1.4.0) (tag em `f1f2582`, branch `main` em `a804979`) |
-| **Status** | **Feature Freeze da `1.5.0` ATIVO** após conclusão da `RFC-007` |
+| **Versão atual** | `PRDC 1.5.0` (release estável publicada em `03/12/2026` — tag `v1.5.0` em `9fcf5c2`) |
+| **Release GitHub** | [v1.5.0](https://github.com/pcmbezerra/PRDC/releases/tag/v1.5.0) |
+| **Release anterior** | [v1.4.0](https://github.com/pcmbezerra/PRDC/releases/tag/v1.4.0) (tag em `f1f2582`) |
+| **Status** | **Release estável `1.5.0` publicada** |
+| **Feature Freeze** | **ENCERRADO** (após publicação confirmada da `v1.5.0` em `03/12/2026`; próximas RFCs elegíveis mediante autorização) |
 | **RFC-007** | **CLOSED** (Pacotes 1 e 2 implementados, validados e homologados em `02/12/2026`; Pacote 3 dispensado como etapa independente) |
 | **Política de CI/Execução** | **LOCAL FIRST** (`.github/workflows/build.yml` restrito a `workflow_dispatch`) |
 
@@ -113,7 +115,7 @@ Executada no mesmo hardware (`Windows 11 Pro 26300 x64`, `.NET 10.0.15`, Intel C
 ## 6. Roadmap Pós-1.5.0
 
 > [!NOTE]
-> Com a `RFC-007` concluída (`CLOSED`), o Feature Freeze da `1.5.0` permanece ativo até a conclusão do commit, geração/validação dos pacotes definitivos e publicação autorizada da tag `v1.5.0`. As RFCs abaixo permanecem bloqueadas durante o Feature Freeze:
+> Com a publicação confirmada da release estável `PRDC 1.5.0` (`v1.5.0` em `9fcf5c2`, em `03/12/2026`), o Feature Freeze foi **encerrado**. O início de qualquer RFC abaixo depende de autorização explícita do mantenedor.
 
 | Prioridade | RFC | Escopo previsto |
 |---|---|---|

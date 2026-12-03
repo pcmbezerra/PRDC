@@ -1,6 +1,6 @@
 # PRDC v1.5.0 — Checklist de Homologação em Windows x64 Real
 
-> **Status da Release:** `PRDC 1.5.0` — **PREPARADA EM FEATURE FREEZE (RFC-007 `CLOSED` em `02/12/2026`; aguardando autorização para commit, empacotamento definitivo e publicação da tag `v1.5.0`)**.
+> **Status da Release:** `PRDC 1.5.0` — **PUBLICADA em `03/12/2026` (`v1.5.0` em `9fcf5c2`; [GitHub Release](https://github.com/pcmbezerra/PRDC/releases/tag/v1.5.0)); Feature Freeze ENCERRADO**.
 > **Premissa:** Não utilizar dados ou arquivos `.rdg` reais de produção nem credenciais pessoais no repositório. Executar exclusivamente em endpoints autorizados.
 
 ---
@@ -82,8 +82,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 Get-FileHash artifacts/PRDC-v1.5.0-win-x64.zip, artifacts/PRDC-v1.5.0-win-x64-self-contained.zip -Algorithm SHA256 | Format-Table -AutoSize
 ```
 
-- [ ] Gerar `PRDC-v1.5.0-win-x64.zip` a partir do commit autorizado.
-- [ ] Gerar `PRDC-v1.5.0-win-x64-self-contained.zip` a partir do commit autorizado.
-- [ ] Gerar e validar `SHA256SUMS.txt`.
-- [ ] Validar estrutura limpa dos ZIPs e execução smoke após empacotamento definitivo.
-- [ ] Criar tag anotada `v1.5.0` e publicar GitHub Release `v1.5.0` (mediante autorização explícita).
+- [x] Gerar `PRDC-v1.5.0-win-x64.zip` a partir do commit autorizado `9fcf5c275f1c9fa502ff23aa3633e0b7c9daaaea` (`1.049.745` bytes).
+- [x] Gerar `PRDC-v1.5.0-win-x64-self-contained.zip` a partir do commit autorizado `9fcf5c275f1c9fa502ff23aa3633e0b7c9daaaea` (`46.816.116` bytes).
+- [x] Gerar e validar `SHA256SUMS.txt` (`PRDC-v1.5.0-win-x64.zip`: `82d54db7cd246d88f04763bc5f41ab9e821f8e625888f001a868ab88e719ef95`; `PRDC-v1.5.0-win-x64-self-contained.zip`: `ada71ddfef3035b01bab238fa2ccbbd099d4697960482f1079ecfead3752d55f`).
+- [x] Validar estrutura limpa dos ZIPs (`x64`, `ProductVersion=1.5.0+9fcf5c275f1c9fa502ff23aa3633e0b7c9daaaea`, `FileVersion=1.5.0.0`, sem arquivos de teste/logs/dados locais) e execução smoke após empacotamento definitivo.
+- [x] Criar tag anotada `v1.5.0` (`9fcf5c275f1c9fa502ff23aa3633e0b7c9daaaea`) e publicar GitHub Release `v1.5.0` (`draft=false`, `prerelease=false`, 3 anexos publicados em `03/12/2026`).
