@@ -31,7 +31,23 @@ internal sealed class GuacamoleSessionHost : UserControl
         })()
         """;
 
-    private readonly WebView2 _webView = new()
+    private sealed class ReparentableWebView2 : WebView2
+    {
+        public void NotifyAncestorWindowChanged()
+        {
+            // Usa exclusivamente métodos protected oficiais de Control (sem reflexão privada)
+            // para sincronizar o WebView2 com o Form pai após reparenting de ancestral.
+            OnParentChanged(EventArgs.Empty);
+            OnLocationChanged(EventArgs.Empty);
+        }
+
+        public void NotifyHostLocationChanged()
+        {
+            OnLocationChanged(EventArgs.Empty);
+        }
+    }
+
+    private readonly ReparentableWebView2 _webView = new()
     {
         Dock = DockStyle.Fill,
         DefaultBackgroundColor = Color.FromArgb(16, 20, 26)
@@ -42,6 +58,7 @@ internal sealed class GuacamoleSessionHost : UserControl
         Interval = 250
     };
 
+    private Form? _trackedOwnerForm;
     private Task? _initializationTask;
     private bool _coreWebView2Initialized;
     private bool _handlersAttached;
@@ -73,6 +90,20 @@ internal sealed class GuacamoleSessionHost : UserControl
     public GuacamoleConnectionReference ConnectionReference { get; }
 
     public Uri TargetClientUri { get; }
+
+    internal WebView2 InnerWebView => _webView;
+
+    internal void NotifyHostWindowChanged(Form? newTopLevelForm)
+    {
+        if (_disposed || IsDisposed || Disposing || _webView.IsDisposed)
+        {
+            return;
+        }
+
+        RebindOwnerForm(newTopLevelForm ?? FindForm());
+        _webView.NotifyAncestorWindowChanged();
+        ScheduleResizeNotification();
+    }
 
     public async Task ConnectAsync()
     {
@@ -464,6 +495,8 @@ internal sealed class GuacamoleSessionHost : UserControl
 
         if (disposing)
         {
+            RebindOwnerForm(null);
+
             try
             {
                 _resizeDebounceTimer.Stop();
@@ -515,8 +548,41 @@ internal sealed class GuacamoleSessionHost : UserControl
         base.OnVisibleChanged(e);
         if (Visible)
         {
+            RebindOwnerForm(FindForm());
             ScheduleResizeNotification();
         }
+    }
+
+    private void RebindOwnerForm(Form? newForm)
+    {
+        if (ReferenceEquals(_trackedOwnerForm, newForm))
+        {
+            return;
+        }
+
+        if (_trackedOwnerForm is not null)
+        {
+            _trackedOwnerForm.Move -= OnOwnerFormMoved;
+            _trackedOwnerForm.LocationChanged -= OnOwnerFormMoved;
+        }
+
+        _trackedOwnerForm = newForm;
+
+        if (_trackedOwnerForm is not null && !_trackedOwnerForm.IsDisposed)
+        {
+            _trackedOwnerForm.Move += OnOwnerFormMoved;
+            _trackedOwnerForm.LocationChanged += OnOwnerFormMoved;
+        }
+    }
+
+    private void OnOwnerFormMoved(object? sender, EventArgs e)
+    {
+        if (_disposed || IsDisposed || Disposing || _webView.IsDisposed)
+        {
+            return;
+        }
+
+        _webView.NotifyHostLocationChanged();
     }
 
     private void ScheduleResizeNotification()

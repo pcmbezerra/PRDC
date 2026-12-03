@@ -21,7 +21,7 @@
 > The official source for PRDC is [pcmbezerra/PRDC](https://github.com/pcmbezerra/PRDC).
 > PRDC is an independent project and is not affiliated with or endorsed by Microsoft.
 
-PRDC `1.4.0` organizes Remote Desktop endpoints across multiple RDCMan-compatible `.rdg` files and Apache Guacamole portals inside a unified, persistent workspace. Traditional `.rdg` servers connect directly through the Windows Remote Desktop ActiveX control (`mstscax.dll`), while connections from Apache Guacamole portals open in PRDC session tabs via Microsoft Edge WebView2 through the official Guacamole web client and `guacd`.
+PRDC `1.5.0` organizes Remote Desktop endpoints across multiple RDCMan-compatible `.rdg` files and Apache Guacamole portals inside a unified, persistent multi-window workspace. Traditional `.rdg` servers connect directly through the Windows Remote Desktop ActiveX control (`mstscax.dll`), while connections from Apache Guacamole portals open in PRDC session tabs via Microsoft Edge WebView2 through the official Guacamole web client and `guacd`.
 
 ---
 
@@ -35,7 +35,8 @@ PRDC `1.4.0` organizes Remote Desktop endpoints across multiple RDCMan-compatibl
 - **Hybrid Remote Sessions:**
   - **Native RDP (`mstscax.dll`):** Automatic cascading fallback (MsRdpClient11 down to MsRdpClient6) ensuring compatibility across Windows 10, Windows 11, and Windows Server (2016-2025).
   - **Apache Guacamole (WebView2):** Isolated session tabs powered by `WebView2EnvironmentPool` (`%LOCALAPPDATA%\PRDC\WebView2\portals\{portalId:N}\`) with automated tunnel health monitoring and dynamic resolution resizing via debounced DOM sensors.
-- **Session Isolation (`SessionContext`):** Every remote session maintains context metadata (`SessionId`, `SourceId`, `SourceDisplayName`, `ServerElement`) linking back to its originating document or portal.
+- **Multi-Window & Tab Management (`RFC-007`):** Reorder session tabs via drag-and-drop, detach tabs into secondary STA windows (`SessionWindowForm`), move tabs between windows and monitors (drag-and-drop or context menu), and return tabs safely to the primary window without disconnecting, reconnecting, or recreating active RDP (`mstscax.dll`) or Apache Guacamole (`WebView2`) sessions.
+- **Session Ownership & Isolation (`SessionManager` / `SessionHostContainer` / `SessionContext`):** Single-source-of-truth lifecycle ownership with 1:1 native host containers, atomic rollback on transfer failure, and context metadata (`SessionId`, `SourceId`, `SourceDisplayName`, `ServerElement`) linking back to the originating document or portal.
 - **Visual Themes:** Full support for Windows Light, Dark, and System themes, applying dark mode to window chrome, menus, tree views, tabs, and dialogs.
 - **Full Screen Mode (`F11`):** Borderless immersive full screen with seamless restoration via `Esc` or `F11`.
 - **Session Indicators:** Color-coded status dots (red: disconnected, yellow: connecting, green: active connected session, blue: background connected sessions).
@@ -119,7 +120,13 @@ dotnet run --project src/PRDC/PRDC.csproj
 ```text
 PRDC.sln
 src/PRDC/
-  MainForm.cs                      Main window, menus, tree orchestration and session tabs
+  MainForm.cs                      Primary window (ISessionWindowHost), menus, tree & commands
+  SessionManager.cs                Single source of truth for session registration and lifecycle
+  SessionHostContainer.cs          1:1 stable WinForms host container decoupled from disposable TabPages
+  WindowManager.cs                 STA multi-window registry and exclusive 1:1 session-to-window mapping
+  SessionTransferCoordinator.cs    Transactional tab reordering and cross-window transfer with rollback
+  SessionTabStripController.cs     Shared tab strip rendering, context menu, and drag-and-drop UX
+  SessionWindowForm.cs             Lightweight secondary STA window for detached session tabs
   IConnectionSource.cs             Abstraction contract for connection sources
   RdgFileSource.cs                 RDCMan .rdg source implementation
   GuacamoleInventorySource.cs      Apache Guacamole source implementation
@@ -134,10 +141,11 @@ src/PRDC/
   GuacamoleInventoryCache.cs       Atomic cache manager for Apache Guacamole inventory
   RdgDocument.cs                   RDG XML document manipulation
   RdpClientHost.cs                 Windows RDP ActiveX host with fallback cascade
-  GuacamoleSessionHost.cs          WebView2 host for Apache Guacamole sessions
+  GuacamoleSessionHost.cs          WebView2 host with non-reflective top-level rebind
   ThemeManager.cs                  Light/Dark/System theme orchestration
-tests/PRDC.Tests/                  Automated offline regression test suite (108 tests, MTP)
+tests/PRDC.Tests/                  Automated offline regression test suite (129 tests, MTP)
 tools/PRDC.Benchmarks/             Reproducible Release x64 benchmark harness
+tools/PRDC.MultiWindowPoC/         Isolated diagnostic Multi-Window PoC tool (outside PRDC.sln)
 ```
 
 ---

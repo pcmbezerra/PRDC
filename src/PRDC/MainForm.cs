@@ -8,15 +8,12 @@ using System.Xml.Linq;
 
 namespace PRDC;
 
-internal sealed class MainForm : Form
+internal sealed class MainForm : Form, ISessionWindowHost
 {
     private const int ConnectionPaneWidth = 220;
     private const int MinimumExpandedConnectionPaneWidth = 180;
     private const int AutoHideConnectionPaneWidth = 34;
-    private const int SessionTabCloseButtonSize = 16;
-    private const int MinimumSessionTabWidth = 76;
     private const int DefaultSessionTabWidth = 110;
-    private const int SessionTabHorizontalChrome = 58;
     private const int StatusCircleDiameter = 10;
     private const int StatusCircleSpacing = 6;
     private static readonly Color DisconnectedStatusColor = Color.FromArgb(220, 53, 69);
@@ -113,7 +110,12 @@ internal sealed class MainForm : Form
         Visible = false
     };
     private readonly System.Windows.Forms.Timer _autoHideTimer = new() { Interval = 500 };
-    private readonly Dictionary<XElement, RdpSession> _sessions = new(ReferenceEqualityComparer.Instance);
+    private readonly Guid _windowId = Guid.NewGuid();
+    private readonly SessionManager _sessionManager = new();
+    private readonly WindowManager _windowManager;
+    private readonly SessionTransferCoordinator _transferCoordinator;
+    private readonly SessionTabStripCallbacks _tabStripCallbacks;
+    private readonly SessionTabStripController _tabStripController;
     private readonly List<IConnectionSource> _sources = [];
     private IConnectionSource? _activeSource;
     private int _untitledCounter;
@@ -123,6 +125,7 @@ internal sealed class MainForm : Form
     private bool _populatingTree;
     private bool _startupInventoryLoadAttempted;
     private bool _applyingTheme;
+    private bool _suppressSessionTabSelectionEvents;
     private readonly System.Windows.Forms.Timer _workspaceSaveDebounceTimer = new() { Interval = 500 };
     private Guid _currentWorkspaceId = Guid.NewGuid();
     private bool _isRestoringWorkspace;
@@ -137,9 +140,48 @@ internal sealed class MainForm : Form
 
     internal SearchCatalogManager SearchCatalog => _searchCatalog;
 
+    internal SessionManager SessionManager => _sessionManager;
+
+    internal WindowManager WindowManager => _windowManager;
+
+    internal SessionTransferCoordinator TransferCoordinator => _transferCoordinator;
+
+    internal SessionTabStripController TabStripController => _tabStripController;
+
+    internal bool IsDraggingSessionTab => _tabStripController.IsDragging;
+
     internal TreeView ConnectionTree => _tree;
 
     internal TabControl SessionTabs => _sessionTabs;
+
+    Guid ISessionWindowHost.WindowId => _windowId;
+
+    string ISessionWindowHost.WindowTitle => "Janela principal";
+
+    bool ISessionWindowHost.IsPrimaryWindow => true;
+
+    Form ISessionWindowHost.HostForm => this;
+
+    TabControl ISessionWindowHost.SessionTabs => _sessionTabs;
+
+    TabPage? ISessionWindowHost.GetSelectedSessionTab() => GetSelectedSessionTab();
+
+    void ISessionWindowHost.SelectSessionTab(TabPage page) => SelectSessionTab(page);
+
+    void ISessionWindowHost.SuppressTabSelectionEvents(bool suppress) => _suppressSessionTabSelectionEvents = suppress;
+
+    void ISessionWindowHost.EnsureSessionTabsVisible() => EnsurePrimarySessionTabsVisible();
+
+    void ISessionWindowHost.OnSessionTabLayoutChanged() => OnPrimarySessionTabLayoutChanged();
+
+    void ISessionWindowHost.ActivateWindow() => ActivatePrimaryWindow();
+
+    void ISessionWindowHost.ShowExternalDropIndicator(int targetIndex, bool insertBefore) =>
+        _tabStripController.ShowExternalDropIndicator(targetIndex, insertBefore);
+
+    void ISessionWindowHost.ClearDropIndicator() => _tabStripController.ClearDropIndicator();
+
+    void ISessionWindowHost.CancelActiveTabDrag() => _tabStripController.CancelDrag();
 
     internal IReadOnlyList<IConnectionSource> Sources => _sources;
 
@@ -208,7 +250,7 @@ internal sealed class MainForm : Form
             && initial.Document.FilePath is null
             && !initial.IsDirty
             && initial.Roots.All(r => r.Children.Count == 0)
-            && _sessions.Count == 0)
+            && _sessionManager.Count == 0)
         {
             ClearSources();
         }
@@ -277,24 +319,33 @@ internal sealed class MainForm : Form
             UpdateThumbnails();
             UpdateSelection();
         };
+        _windowManager = new WindowManager(this, CreateSecondaryWindowInstance);
+        _transferCoordinator = new SessionTransferCoordinator(_sessionManager, _windowManager, SetStatus);
+        _tabStripCallbacks = new SessionTabStripCallbacks(
+            GetServerStatusColor: GetServerStatusColor,
+            RequestCloseSession: RequestCloseSessionWithPrompt,
+            RequestReconnectSession: session => _ = ReconnectSessionAsync(session),
+            RequestDisconnectSession: DisconnectSession,
+            RequestLogOffSession: session => _ = LogOffSessionAsync(session),
+            CanReconnectSession: CanReconnectSession,
+            DetachSessionToNewWindow: DetachSessionToNewWindow,
+            MoveSessionToWindow: (session, targetWindow, targetIndex) => MoveSessionToWindow(session, targetWindow, targetIndex),
+            ReturnSessionToPrimary: session => ReturnSessionToPrimaryWindow(session));
+        _tabStripController = new SessionTabStripController(
+            this,
+            _windowManager,
+            _transferCoordinator,
+            _tabStripCallbacks);
+
         _sessionTabs.SelectedIndexChanged += (_, _) =>
         {
-            _tree.Invalidate();
-            InvalidateSessionTabHeaders();
-            UpdateSelection();
-            if (GetSelectedSessionTab()?.Tag is RdpSession currentSession && currentSession.Context is not null)
+            if (_suppressSessionTabSelectionEvents)
             {
-                IConnectionSource? sessionSource = _sources.FirstOrDefault(s => s.Id == currentSession.Context.SourceId);
-                if (sessionSource is not null)
-                {
-                    _activeSource = sessionSource;
-                }
+                return;
             }
-            UpdateCommands();
+
+            SyncActiveSessionTabSelection();
         };
-        _sessionTabs.DrawItem += DrawSessionTab;
-        _sessionTabs.MouseDown += OnSessionTabMouseDown;
-        _sessionTabs.SizeChanged += (_, _) => UpdateSessionTabSizes();
         _autoHideConnectionPaneButton.MouseEnter += (_, _) => ExpandAutoHideConnectionPane();
         _autoHideConnectionPaneButton.Click += (_, _) => ExpandAutoHideConnectionPane();
         _autoHideTimer.Tick += (_, _) => UpdateAutoHideConnectionPane();
@@ -684,7 +735,7 @@ internal sealed class MainForm : Form
                 && singleRdg.Document.FilePath is null
                 && !singleRdg.IsDirty
                 && singleRdg.Roots.All(r => r.Children.Count == 0)
-                && _sessions.Count == 0)
+                && _sessionManager.Count == 0)
             {
                 ClearSources();
             }
@@ -694,7 +745,7 @@ internal sealed class MainForm : Form
                     s.Document.FilePath is null && !s.IsDirty && s.Roots.All(r => r.Children.Count == 0));
                 if (emptyUntitled is not null
                     && _sources.Count(s => s is RdgFileSource) == 1
-                    && _sessions.Values.All(sess => sess.Context?.SourceId != emptyUntitled.Id))
+                    && !_sessionManager.HasSessionsForSource(emptyUntitled.Id))
                 {
                     UnregisterSource(emptyUntitled);
                     emptyUntitled.Dispose();
@@ -964,11 +1015,7 @@ internal sealed class MainForm : Form
         GuacamoleInventorySource? existingGuac = _sources.OfType<GuacamoleInventorySource>().FirstOrDefault(s => s.Id == portalId);
         if (existingGuac is not null)
         {
-            List<RdpSession> guacSessions = _sessions.Values
-                .Where(s => s.Context?.SourceId == existingGuac.Id)
-                .ToList();
-
-            if (guacSessions.Any(IsSessionActive))
+            if (_sessionManager.HasActiveSessionsForSource(existingGuac.Id))
             {
                 DialogResult sessionConfirm = MessageBox.Show(
                     this,
@@ -1067,11 +1114,7 @@ internal sealed class MainForm : Form
 
         if (guacSource is not null)
         {
-            List<RdpSession> guacSessions = _sessions.Values
-                .Where(s => s.Context?.SourceId == guacSource.Id)
-                .ToList();
-
-            if (promptUser && guacSessions.Any(IsSessionActive))
+            if (promptUser && _sessionManager.HasActiveSessionsForSource(guacSource.Id))
             {
                 DialogResult sessionConfirm = MessageBox.Show(
                     this,
@@ -1503,7 +1546,7 @@ internal sealed class MainForm : Form
         if (node.Kind == RdgNodeKind.Server)
         {
             source.Document.UpdateServer(node, dialog.NodeName, dialog.HostName);
-            if (_sessions.TryGetValue(node.Element, out RdpSession? session))
+            if (_sessionManager.TryGetByServer(node.Element, out RdpSession? session) && session is not null)
             {
                 session.DisplayName = dialog.NodeName;
                 UpdateSessionTitle(session);
@@ -1564,9 +1607,8 @@ internal sealed class MainForm : Form
 
         try
         {
-            _workspaceTabs.SelectedTab = _sessionPage;
             RdpSession session = GetOrCreateSession(server);
-            _sessionTabs.SelectedTab = session.Page;
+            ActivateSession(session);
             UpdateConnectionViews();
 
             if (IsSessionActive(session))
@@ -1618,7 +1660,11 @@ internal sealed class MainForm : Form
 
     private void DisconnectSession()
     {
-        RdpSession? session = GetCommandSession();
+        DisconnectSession(GetCommandSession());
+    }
+
+    internal void DisconnectSession(RdpSession? session)
+    {
         if (session is null || !IsSessionActive(session))
         {
             return;
@@ -1654,9 +1700,9 @@ internal sealed class MainForm : Form
         await ReconnectSessionAsync();
     }
 
-    internal async Task ReconnectSessionAsync()
+    internal async Task ReconnectSessionAsync(RdpSession? explicitSession = null)
     {
-        RdpSession? session = GetCommandSession();
+        RdpSession? session = explicitSession ?? GetCommandSession();
         if (session is null || !CanReconnectSession(session))
         {
             return;
@@ -1766,14 +1812,20 @@ internal sealed class MainForm : Form
 
     private async void LogOffSession()
     {
-        RdpSession? session = GetCommandSession();
+        await LogOffSessionAsync();
+    }
+
+    internal async Task LogOffSessionAsync(RdpSession? explicitSession = null)
+    {
+        RdpSession? session = explicitSession ?? GetCommandSession();
         if (session is not { SupportsLogOff: true, ConnectionState: RdpConnectionState.LoggedIn, RdpHost: not null })
         {
             return;
         }
 
+        Form dialogOwner = _windowManager.GetWindowForSession(session)?.HostForm ?? this;
         DialogResult result = MessageBox.Show(
-            this,
+            dialogOwner,
             $"Fazer logoff da sessão Windows em {session.DisplayName}? Aplicativos abertos no servidor serão encerrados.",
             "Confirmar logoff",
             MessageBoxButtons.YesNo,
@@ -1800,7 +1852,7 @@ internal sealed class MainForm : Form
                 ? $"{exception.Message}{Environment.NewLine}{Environment.NewLine}HRESULT: 0x{exception.HResult:X8}"
                 : exception.Message;
             MessageBox.Show(
-                this,
+                dialogOwner,
                 message,
                 "Erro ao fazer logoff",
                 MessageBoxButtons.OK,
@@ -1815,16 +1867,21 @@ internal sealed class MainForm : Form
 
     private void CloseCurrentSessionTab()
     {
-        RdpSession? session = _sessionTabs.SelectedTab?.Tag as RdpSession;
+        RdpSession? session = GetSelectedSessionTab()?.Tag as RdpSession;
         if (session is null)
         {
             return;
         }
 
+        RequestCloseSessionWithPrompt(session, this);
+    }
+
+    private void RequestCloseSessionWithPrompt(RdpSession session, Form ownerForm)
+    {
         if (IsSessionActive(session))
         {
             DialogResult result = MessageBox.Show(
-                this,
+                ownerForm,
                 $"A sessão de {session.DisplayName} será desconectada e a aba será fechada. Continuar?",
                 "Fechar aba",
                 MessageBoxButtons.YesNo,
@@ -1966,75 +2023,6 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void DrawSessionTab(object? sender, DrawItemEventArgs eventArgs)
-    {
-        if (eventArgs.Index < 0 || eventArgs.Index >= _sessionTabs.TabPages.Count)
-        {
-            return;
-        }
-
-        TabPage page = _sessionTabs.TabPages[eventArgs.Index];
-        bool isDark = ThemeManager.IsDark;
-        bool selected = (eventArgs.State & DrawItemState.Selected) == DrawItemState.Selected;
-        Color background = isDark
-            ? (selected ? ThemeManager.ControlBackground : ThemeManager.SurfaceBackground)
-            : (selected ? SystemColors.Window : SystemColors.Control);
-        Color textColor = isDark ? ThemeManager.TextPrimary : SystemColors.ControlText;
-
-        using (SolidBrush backgroundBrush = new(background))
-        {
-            eventArgs.Graphics.FillRectangle(backgroundBrush, eventArgs.Bounds);
-        }
-
-        Rectangle circleBounds = new(
-            eventArgs.Bounds.Left + 7,
-            eventArgs.Bounds.Top + ((eventArgs.Bounds.Height - StatusCircleDiameter) / 2),
-            StatusCircleDiameter,
-            StatusCircleDiameter);
-        Color statusColor = page.Tag is RdpSession session
-            ? GetServerStatusColor(session.ServerElement)
-            : DisconnectedStatusColor;
-        DrawStatusCircle(eventArgs.Graphics, circleBounds, statusColor);
-
-        Rectangle closeButton = GetSessionTabCloseButtonBounds(eventArgs.Bounds);
-        Rectangle textBounds = Rectangle.FromLTRB(
-            circleBounds.Right + StatusCircleSpacing,
-            eventArgs.Bounds.Top,
-            closeButton.Left - 4,
-            eventArgs.Bounds.Bottom);
-        TextRenderer.DrawText(
-            eventArgs.Graphics,
-            page.Text,
-            Font,
-            textBounds,
-            textColor,
-            TextFormatFlags.Left
-                | TextFormatFlags.VerticalCenter
-                | TextFormatFlags.SingleLine
-                | TextFormatFlags.EndEllipsis
-                | TextFormatFlags.NoPrefix);
-
-        const int glyphInset = 4;
-        using Pen closePen = new(textColor, 1.5F);
-        eventArgs.Graphics.DrawLine(
-            closePen,
-            closeButton.Left + glyphInset,
-            closeButton.Top + glyphInset,
-            closeButton.Right - glyphInset - 1,
-            closeButton.Bottom - glyphInset - 1);
-        eventArgs.Graphics.DrawLine(
-            closePen,
-            closeButton.Right - glyphInset - 1,
-            closeButton.Top + glyphInset,
-            closeButton.Left + glyphInset,
-            closeButton.Bottom - glyphInset - 1);
-
-        if (selected && !isDark)
-        {
-            ControlPaint.DrawFocusRectangle(eventArgs.Graphics, eventArgs.Bounds);
-        }
-    }
-
     private void DrawWorkspaceTab(object? sender, DrawItemEventArgs eventArgs)
     {
         if (eventArgs.Index < 0 || eventArgs.Index >= _workspaceTabs.TabPages.Count)
@@ -2087,40 +2075,254 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void OnSessionTabMouseDown(object? sender, MouseEventArgs eventArgs)
+    private SessionWindowForm CreateSecondaryWindowInstance(int windowNumber)
     {
-        if (eventArgs.Button != MouseButtons.Left)
+        return new SessionWindowForm(
+            windowNumber,
+            Icon,
+            _windowManager,
+            _transferCoordinator,
+            _tabStripCallbacks,
+            OnSecondaryWindowSelectionOrActivationChanged,
+            () => OpenQuickOpen());
+    }
+
+    private void OnSecondaryWindowSelectionOrActivationChanged(SessionWindowForm secondaryWindow, RdpSession? session)
+    {
+        if (IsDisposed || Disposing)
         {
             return;
         }
 
-        for (int index = 0; index < _sessionTabs.TabPages.Count; index++)
+        if (session?.Context is not null)
         {
-            Rectangle tabBounds = _sessionTabs.GetTabRect(index);
-            if (!GetSessionTabCloseButtonBounds(tabBounds).Contains(eventArgs.Location))
+            IConnectionSource? sessionSource = _sources.FirstOrDefault(s => s.Id == session.Context.SourceId);
+            if (sessionSource is not null)
             {
-                continue;
+                _activeSource = sessionSource;
+            }
+        }
+
+        _tree.Invalidate();
+        UpdateCommands();
+    }
+
+    internal SessionWindowForm? DetachSessionToNewWindow(
+        RdpSession session,
+        Point? location = null,
+        bool showWindow = true)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        if (!_transferCoordinator.CanTransferSession(session, isCrossWindow: true, out string? blockedReason))
+        {
+            if (!string.IsNullOrWhiteSpace(blockedReason))
+            {
+                SetStatus(blockedReason);
             }
 
-            _sessionTabs.SelectedIndex = index;
-            CloseCurrentSessionTab();
-            return;
+            return null;
+        }
+
+        SessionWindowForm secondary = _windowManager.CreateSecondaryWindow(
+            initialLocation: location,
+            initialSize: null,
+            showWindow: showWindow);
+
+        SessionTransferResult result = _transferCoordinator.Transfer(
+            session,
+            secondary,
+            targetIndex: 0,
+            activateTargetWindow: showWindow);
+
+        if (!result.Succeeded)
+        {
+            _windowManager.CloseEmptySecondaryWindowIfNeeded(secondary);
+            return null;
+        }
+
+        UpdateSessionTitles();
+        UpdateConnectionViews();
+        UpdateCommands();
+        return secondary;
+    }
+
+    internal SessionTransferResult MoveSessionToWindow(
+        RdpSession session,
+        ISessionWindowHost targetWindow,
+        int? targetIndex = null)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(targetWindow);
+
+        SessionTransferResult result = _transferCoordinator.Transfer(session, targetWindow, targetIndex);
+        UpdateSessionTitles();
+        UpdateConnectionViews();
+        UpdateCommands();
+        return result;
+    }
+
+    internal SessionTransferResult ReturnSessionToPrimaryWindow(RdpSession session, int? targetIndex = null)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        SessionTransferResult result = _transferCoordinator.Transfer(session, this, targetIndex);
+        UpdateSessionTitles();
+        UpdateConnectionViews();
+        UpdateCommands();
+        return result;
+    }
+
+    internal bool ActivateSession(RdpSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+
+        ISessionWindowHost? hostWindow = _windowManager.GetWindowForSession(session);
+        if (hostWindow is null)
+        {
+            return false;
+        }
+
+        if (hostWindow.IsPrimaryWindow)
+        {
+            EnsurePrimarySessionTabsVisible();
+            _workspaceTabs.SelectedTab = _sessionPage;
+            SelectSessionTab(session.Page);
+            SyncActiveSessionTabSelection();
+            return true;
+        }
+
+        bool activated = _windowManager.ActivateSession(session);
+        if (activated && session.Context is not null)
+        {
+            IConnectionSource? source = _sources.FirstOrDefault(s => s.Id == session.Context.SourceId);
+            if (source is not null)
+            {
+                _activeSource = source;
+            }
+
+            _tree.Invalidate();
+            UpdateCommands();
+        }
+
+        return activated;
+    }
+
+    internal void BeginSessionTabDrag(RdpSession session, int sourceIndex, Point startPoint)
+    {
+        _tabStripController.BeginDrag(session, sourceIndex, startPoint);
+    }
+
+    internal void UpdateSessionTabDrag(Point location, int? explicitTargetIndex = null)
+    {
+        _tabStripController.UpdateDrag(location, explicitTargetIndex);
+    }
+
+    internal bool CompleteSessionTabDrag(Point location, int? explicitTargetIndex = null)
+    {
+        return _tabStripController.CompleteDrag(location, explicitTargetIndex);
+    }
+
+    internal void CancelSessionTabDrag()
+    {
+        _tabStripController.CancelDrag();
+    }
+
+    internal bool ReorderSessionTab(RdpSession session, int targetIndex, bool injectFailureForRollbackTest = false)
+    {
+        return _transferCoordinator.Reorder(session, targetIndex, injectFailureForRollbackTest).Succeeded;
+    }
+
+    private void EnsurePrimarySessionTabsVisible()
+    {
+        if (!_sessionPanel.Controls.Contains(_sessionTabs))
+        {
+            _sessionPanel.Controls.Clear();
+            _sessionPanel.Controls.Add(_sessionTabs);
         }
     }
 
-    private static Rectangle GetSessionTabCloseButtonBounds(Rectangle tabBounds)
+    private void RefreshPrimarySessionPlaceholder()
     {
-        return new Rectangle(
-            tabBounds.Right - SessionTabCloseButtonSize - 4,
-            tabBounds.Top + ((tabBounds.Height - SessionTabCloseButtonSize) / 2),
-            SessionTabCloseButtonSize,
-            SessionTabCloseButtonSize);
+        if (_sessionTabs.TabPages.Count == 0)
+        {
+            _sessionPlaceholder.Text = _sessionManager.Count > 0
+                ? "Todas as sessões abertas estão em janelas secundárias."
+                : "Selecione um servidor e use Sessão > Conectar.";
+            if (!_sessionPanel.Controls.Contains(_sessionPlaceholder))
+            {
+                _sessionPanel.Controls.Clear();
+                _sessionPanel.Controls.Add(_sessionPlaceholder);
+            }
+        }
+        else
+        {
+            EnsurePrimarySessionTabsVisible();
+        }
+    }
+
+    private void OnPrimarySessionTabLayoutChanged()
+    {
+        RefreshPrimarySessionPlaceholder();
+        _tabStripController.UpdateTabSizes();
+        SyncActiveSessionTabSelection();
+    }
+
+    private void ActivatePrimaryWindow()
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        _workspaceTabs.SelectedTab = _sessionPage;
+        if (WindowState == FormWindowState.Minimized)
+        {
+            WindowState = FormWindowState.Normal;
+        }
+
+        if (Visible)
+        {
+            BringToFront();
+            Activate();
+        }
+    }
+
+    private void SelectSessionTab(TabPage page)
+    {
+        int index = _sessionTabs.TabPages.IndexOf(page);
+        if (index < 0)
+        {
+            return;
+        }
+
+        _sessionTabs.SelectedTab = page;
+        if (_sessionTabs.SelectedIndex != index)
+        {
+            _sessionTabs.SelectedIndex = index;
+        }
+    }
+
+    private void SyncActiveSessionTabSelection()
+    {
+        _tree.Invalidate();
+        InvalidateSessionTabHeaders();
+        UpdateSelection();
+        if (GetSelectedSessionTab()?.Tag is RdpSession currentSession && currentSession.Context is not null)
+        {
+            IConnectionSource? sessionSource = _sources.FirstOrDefault(s => s.Id == currentSession.Context.SourceId);
+            if (sessionSource is not null)
+            {
+                _activeSource = sessionSource;
+            }
+        }
+
+        UpdateCommands();
     }
 
     private void OnRdpConnectionStateChanged(object? sender, RdpConnectionStateChangedEventArgs eventArgs)
     {
-        RdpSession? session = _sessions.Values.FirstOrDefault(
-            candidate => candidate.OwnsHost(sender));
+        RdpSession? session = _sessionManager.FindByHost(sender);
         if (session is null)
         {
             return;
@@ -2137,7 +2339,7 @@ internal sealed class MainForm : Form
             _thumbnailTimer.Start();
         }
 
-        if (!_sessions.Values.Any(candidate => candidate.SupportsThumbnail && IsSessionConnected(candidate)))
+        if (!_sessionManager.HasConnectedThumbnailSessions())
         {
             _thumbnailTimer.Stop();
         }
@@ -2605,7 +2807,7 @@ internal sealed class MainForm : Form
             ConnectionState: RdpConnectionState.LoggedIn,
             IsLogOffPending: false
         };
-        _closeSessionTabMenuItem.Enabled = _sessionTabs.SelectedTab?.Tag is RdpSession;
+        _closeSessionTabMenuItem.Enabled = GetSelectedSessionTab()?.Tag is RdpSession;
         _saveMenuItem.Enabled = _activeSource is not null && !_activeSource.IsReadOnly;
         _saveAsMenuItem.Enabled = _activeSource is not null && !_activeSource.IsReadOnly;
         _saveAllMenuItem.Enabled = _sources.Any(s => s.IsDirty && !s.IsReadOnly);
@@ -2663,7 +2865,7 @@ internal sealed class MainForm : Form
 
     private bool ConfirmCloseSessions()
     {
-        if (!_sessions.Values.Any(IsSessionActive))
+        if (!_sessionManager.HasActiveSessions())
         {
             CloseAllSessions();
             return true;
@@ -2693,6 +2895,8 @@ internal sealed class MainForm : Form
             return;
         }
 
+        _windowManager.BeginGlobalShutdown();
+        _windowManager.CancelAllActiveTabDrags();
         DisconnectAllSessions();
         _workspaceSaveDebounceTimer.Stop();
         SaveCurrentWorkspace();
@@ -2711,6 +2915,7 @@ internal sealed class MainForm : Form
         }
 
         _ownedResourcesCleanedUp = true;
+        _windowManager.BeginGlobalShutdown();
         ThemeManager.ThemeChanged -= ApplyCurrentTheme;
         _thumbnailTimer.Stop();
         _thumbnailTimer.Dispose();
@@ -2726,7 +2931,11 @@ internal sealed class MainForm : Form
         }
         _activeQuickOpenOverlay = null;
 
+        _windowManager.CancelAllActiveTabDrags();
         CloseAllSessions();
+        _windowManager.CloseAllSecondaryWindowsForShutdown();
+        _tabStripController.Dispose();
+        _sessionManager.Dispose();
         ClearSources();
     }
 
@@ -2830,6 +3039,12 @@ internal sealed class MainForm : Form
         if (keyData == Keys.F11)
         {
             ToggleFullScreen();
+            return true;
+        }
+
+        if (keyData == Keys.Escape && _tabStripController.HasPendingOrActiveDrag)
+        {
+            _tabStripController.CancelDrag();
             return true;
         }
 
@@ -3097,9 +3312,8 @@ internal sealed class MainForm : Form
 
         try
         {
-            _workspaceTabs.SelectedTab = _sessionPage;
             RdpSession session = GetOrCreateSession(serverNode);
-            _sessionTabs.SelectedTab = session.Page;
+            ActivateSession(session);
             UpdateConnectionViews();
 
             if (IsSessionActive(session))
@@ -3225,9 +3439,8 @@ internal sealed class MainForm : Form
 
         try
         {
-            _workspaceTabs.SelectedTab = _sessionPage;
             RdpSession session = GetOrCreateSession(serverNode);
-            _sessionTabs.SelectedTab = session.Page;
+            ActivateSession(session);
             UpdateConnectionViews();
 
             if (IsSessionActive(session))
@@ -3330,6 +3543,7 @@ internal sealed class MainForm : Form
         {
             _applyingTheme = true;
             ThemeManager.ApplyTheme(this);
+            _tabStripController.ApplyTheme();
             UpdateThemeMenu();
             _workspaceTabs.Invalidate();
             _sessionTabs.Invalidate();
@@ -3379,7 +3593,7 @@ internal sealed class MainForm : Form
 
     private Color GetServerStatusColor(XElement serverElement)
     {
-        if (!_sessions.TryGetValue(serverElement, out RdpSession? session))
+        if (!_sessionManager.TryGetByServer(serverElement, out RdpSession? session) || session is null)
         {
             return DisconnectedStatusColor;
         }
@@ -3396,8 +3610,20 @@ internal sealed class MainForm : Form
 
     private bool IsSessionWindowOpen(RdpSession session)
     {
-        return ReferenceEquals(_workspaceTabs.SelectedTab, _sessionPage)
-            && ReferenceEquals(_sessionTabs.SelectedTab, session.Page);
+        ISessionWindowHost? hostWindow = _windowManager.GetWindowForSession(session);
+        if (hostWindow is null || hostWindow.IsDisposed)
+        {
+            return false;
+        }
+
+        if (hostWindow.IsPrimaryWindow)
+        {
+            return ReferenceEquals(_workspaceTabs.SelectedTab, _sessionPage)
+                && ReferenceEquals(GetSelectedSessionTab(), session.Page);
+        }
+
+        return hostWindow.HostForm.Visible
+            && ReferenceEquals(hostWindow.GetSelectedSessionTab(), session.Page);
     }
 
     private RdpConnectionState GetConnectionState(RdgNode server)
@@ -3407,7 +3633,7 @@ internal sealed class MainForm : Form
 
     private RdpSession? GetSession(RdgNode server)
     {
-        return _sessions.GetValueOrDefault(server.Element);
+        return _sessionManager.GetByServer(server.Element);
     }
 
     private static string GetConnectionStateText(RdpConnectionState state)
@@ -3423,36 +3649,21 @@ internal sealed class MainForm : Form
 
     internal RdpSession GetOrCreateSession(RdgNode server)
     {
-        if (_sessions.TryGetValue(server.Element, out RdpSession? existing))
-        {
-            existing.DisplayName = server.Name;
-            UpdateSessionTitle(existing);
-            return existing;
-        }
-
         IConnectionSource source = GetSourceForNode(server) ?? _activeSource ?? _sources.First();
-
-        RdpSession session = source.GuacamoleReferences.TryGetValue(server.Element, out GuacamoleConnectionReference? reference)
-            ? new RdpSession(server.Element, server.Name, reference, source.Id)
-            : new RdpSession(server.Element, server.Name);
-
-        SessionContext context = new(
-            source.Id,
-            source.DisplayName,
-            server.Element,
-            session);
-        session.Context = context;
+        RdpSession session = _sessionManager.GetOrCreate(source, server, out bool created);
+        if (!created)
+        {
+            UpdateSessionTitle(session);
+            return session;
+        }
 
         session.AttachStateChanged(OnRdpConnectionStateChanged);
         session.Page.Tag = session;
-        _sessions.Add(server.Element, session);
         _sessionTabs.TabPages.Add(session.Page);
+        _windowManager.RegisterSessionLocation(session, this);
+        session.NotifyReparented(this);
 
-        if (!_sessionPanel.Controls.Contains(_sessionTabs))
-        {
-            _sessionPanel.Controls.Clear();
-            _sessionPanel.Controls.Add(_sessionTabs);
-        }
+        EnsurePrimarySessionTabsVisible();
 
         UpdateSessionTitles();
         return session;
@@ -3495,13 +3706,12 @@ internal sealed class MainForm : Form
 
     private static bool IsSessionActive(RdpSession session)
     {
-        return session.ConnectionState is
-            RdpConnectionState.Connecting or RdpConnectionState.Connected or RdpConnectionState.LoggedIn;
+        return SessionManager.IsSessionActive(session);
     }
 
     private static bool IsSessionConnected(RdpSession session)
     {
-        return session.ConnectionState is RdpConnectionState.Connected or RdpConnectionState.LoggedIn;
+        return SessionManager.IsSessionConnected(session);
     }
 
     private void UpdateThumbnails()
@@ -3544,39 +3754,14 @@ internal sealed class MainForm : Form
 
     internal string GetQualifiedSessionTitle(RdpSession session)
     {
-        string? sourceDisplayName = null;
-        if (session.Context is not null)
-        {
-            IConnectionSource? source = _sources.FirstOrDefault(s => s.Id == session.Context.SourceId);
-            sourceDisplayName = source?.DisplayName ?? session.Context.SourceDisplayName;
-        }
-
-        if (!string.IsNullOrWhiteSpace(sourceDisplayName))
-        {
-            string sourceName = Path.GetFileNameWithoutExtension(sourceDisplayName);
-            if (string.IsNullOrWhiteSpace(sourceName))
-            {
-                sourceName = sourceDisplayName;
-            }
-            return $"[{sourceName}] {session.DisplayName}";
-        }
-
-        return session.DisplayName;
+        return SessionManager.GetQualifiedSessionTitle(session, _sources);
     }
 
     private void UpdateSessionTitles()
     {
-        foreach (RdpSession session in _sessions.Values)
+        _sessionManager.SyncSourceDisplayNames(_sources);
+        foreach (RdpSession session in _sessionManager.Sessions)
         {
-            if (session.Context is not null)
-            {
-                IConnectionSource? source = _sources.FirstOrDefault(s => s.Id == session.Context.SourceId);
-                if (source is not null && !string.Equals(session.Context.SourceDisplayName, source.DisplayName, StringComparison.Ordinal))
-                {
-                    session.Context.SourceDisplayName = source.DisplayName;
-                }
-            }
-
             string qualifiedTitle = GetQualifiedSessionTitle(session);
             if (!string.Equals(session.Page.Text, qualifiedTitle, StringComparison.Ordinal))
             {
@@ -3584,7 +3769,7 @@ internal sealed class MainForm : Form
             }
         }
 
-        int activeCount = _sessions.Values.Count(IsSessionActive);
+        int activeCount = _sessionManager.ActiveSessionCount;
         string sessionPageTitle = activeCount == 0 ? "Sessões" : $"Sessões ({activeCount})";
         if (!string.Equals(_sessionPage.Text, sessionPageTitle, StringComparison.Ordinal))
         {
@@ -3597,14 +3782,7 @@ internal sealed class MainForm : Form
 
     private void UpdateSessionTitle(RdpSession session)
     {
-        if (session.Context is not null)
-        {
-            IConnectionSource? source = _sources.FirstOrDefault(s => s.Id == session.Context.SourceId);
-            if (source is not null && !string.Equals(session.Context.SourceDisplayName, source.DisplayName, StringComparison.Ordinal))
-            {
-                session.Context.SourceDisplayName = source.DisplayName;
-            }
-        }
+        SessionManager.SyncSourceDisplayName(session, _sources);
 
         string qualifiedTitle = GetQualifiedSessionTitle(session);
         if (!string.Equals(session.Page.Text, qualifiedTitle, StringComparison.Ordinal))
@@ -3616,89 +3794,29 @@ internal sealed class MainForm : Form
         InvalidateSessionTabHeaders();
     }
 
-    private bool _updatingSessionTabSizes;
-
     private void UpdateSessionTabSizes()
     {
-        if (_updatingSessionTabSizes)
+        _tabStripController.UpdateTabSizes();
+        foreach (SessionWindowForm secondary in _windowManager.SecondaryWindows)
         {
-            return;
-        }
-
-        int tabCount = _sessionTabs.TabPages.Count;
-        if (tabCount == 0)
-        {
-            return;
-        }
-
-        _updatingSessionTabSizes = true;
-        try
-        {
-            int maxTextWidth = 0;
-            foreach (TabPage page in _sessionTabs.TabPages)
-            {
-                int textWidth = TextRenderer.MeasureText(
-                    page.Text,
-                    Font,
-                    Size.Empty,
-                    TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
-                if (textWidth > maxTextWidth)
-                {
-                    maxTextWidth = textWidth;
-                }
-            }
-
-            int fullTabWidth = Math.Max(DefaultSessionTabWidth, maxTextWidth + SessionTabHorizontalChrome);
-            int availableWidth = _sessionTabs.ClientSize.Width > 12
-                ? _sessionTabs.ClientSize.Width - 8
-                : _sessionPanel.ClientSize.Width - 8;
-            int targetWidth = availableWidth > 0 && (fullTabWidth * tabCount) > availableWidth
-                ? Math.Max(MinimumSessionTabWidth, availableWidth / tabCount)
-                : fullTabWidth;
-            int targetHeight = Math.Max(26, Font.Height + 10);
-            Size targetSize = new(targetWidth, targetHeight);
-            if (_sessionTabs.ItemSize != targetSize)
-            {
-                _sessionTabs.ItemSize = targetSize;
-            }
-        }
-        finally
-        {
-            _updatingSessionTabSizes = false;
+            secondary.TabStripController.UpdateTabSizes();
+            secondary.UpdateWindowTitle();
         }
     }
 
     private void InvalidateSessionTabHeaders()
     {
-        if (!_sessionTabs.IsHandleCreated || _sessionTabs.TabPages.Count == 0)
+        _tabStripController.InvalidateTabHeaders();
+        foreach (SessionWindowForm secondary in _windowManager.SecondaryWindows)
         {
-            return;
-        }
-
-        for (int index = 0; index < _sessionTabs.TabPages.Count; index++)
-        {
-            _sessionTabs.Invalidate(_sessionTabs.GetTabRect(index));
+            secondary.TabStripController.InvalidateTabHeaders();
         }
     }
 
     private void DisconnectAllSessions()
     {
-        foreach (RdpSession session in _sessions.Values.Where(IsSessionActive).ToArray())
-        {
-            try
-            {
-                session.Disconnect();
-            }
-            catch (Exception exception) when (
-                exception is System.Runtime.InteropServices.COMException
-                    or System.Runtime.InteropServices.InvalidComObjectException
-                    or TargetInvocationException
-                    or ObjectDisposedException
-                    or InvalidOperationException)
-            {
-                SetStatus($"Falha ao desconectar {session.DisplayName}: {exception.InnerException?.Message ?? exception.Message}");
-            }
-        }
+        _sessionManager.DisconnectAllActive((session, exception) =>
+            SetStatus($"Falha ao desconectar {session.DisplayName}: {exception.InnerException?.Message ?? exception.Message}"));
     }
 
     private void RemoveGuacamoleReferencesFor(XElement element)
@@ -3714,10 +3832,7 @@ internal sealed class MainForm : Form
 
     internal void CloseSessionsForSource(Guid sourceId)
     {
-        RdpSession[] sessions = _sessions.Values
-            .Where(session => session.Context?.SourceId == sourceId)
-            .ToArray();
-
+        IReadOnlyList<RdpSession> sessions = _sessionManager.GetBySource(sourceId);
         foreach (RdpSession session in sessions)
         {
             CloseSession(session);
@@ -3726,11 +3841,7 @@ internal sealed class MainForm : Form
 
     private void CloseSessionsFor(XElement element)
     {
-        RdpSession[] sessions = _sessions.Values
-            .Where(session => ReferenceEquals(session.ServerElement, element)
-                || session.ServerElement.Ancestors().Any(ancestor => ReferenceEquals(ancestor, element)))
-            .ToArray();
-
+        IReadOnlyList<RdpSession> sessions = _sessionManager.GetBySubtree(element);
         foreach (RdpSession session in sessions)
         {
             CloseSession(session);
@@ -3739,65 +3850,73 @@ internal sealed class MainForm : Form
 
     private void CloseAllSessions()
     {
-        foreach (RdpSession session in _sessions.Values.ToArray())
+        _windowManager.CancelAllActiveTabDrags();
+        foreach (RdpSession session in _sessionManager.Sessions.ToArray())
         {
             CloseSession(session);
         }
 
         _thumbnailTimer.Stop();
         _thumbnail.Image = null;
-        _sessionPanel.Controls.Clear();
-        _sessionPanel.Controls.Add(_sessionPlaceholder);
+        RefreshPrimarySessionPlaceholder();
         UpdateSessionTitles();
     }
 
     internal void CloseSession(RdpSession session)
     {
-        try
-        {
-            if (IsSessionActive(session))
+        ArgumentNullException.ThrowIfNull(session);
+
+        session.IsClosing = true;
+        _windowManager.CancelAllActiveTabDrags();
+        ISessionWindowHost? hostWindow = _windowManager.GetWindowForSession(session);
+
+        bool closed = _sessionManager.CloseSession(
+            session,
+            beforeDispose: closingSession =>
             {
-                session.Disconnect();
-            }
-        }
-        catch (Exception exception) when (
-            exception is System.Runtime.InteropServices.COMException
-                or System.Runtime.InteropServices.InvalidComObjectException
-                or TargetInvocationException
-                or ObjectDisposedException
-                or InvalidOperationException)
+                closingSession.DetachStateChanged(OnRdpConnectionStateChanged);
+                _windowManager.UnregisterSessionLocation(closingSession);
+
+                TabControl? ownerTabs = hostWindow is not null && !hostWindow.IsDisposed
+                    ? hostWindow.SessionTabs
+                    : _sessionTabs;
+                if (ownerTabs is not null && !ownerTabs.IsDisposed && ownerTabs.TabPages.Contains(closingSession.Page))
+                {
+                    ownerTabs.TabPages.Remove(closingSession.Page);
+                    if (ownerTabs.TabCount == 0)
+                    {
+                        ownerTabs.SelectedIndex = -1;
+                    }
+                    else if (ownerTabs.SelectedIndex < 0 || ownerTabs.SelectedIndex >= ownerTabs.TabCount)
+                    {
+                        ownerTabs.SelectedIndex = ownerTabs.TabCount - 1;
+                    }
+                }
+
+                if (ReferenceEquals(_thumbnail.Image, closingSession.Thumbnail))
+                {
+                    _thumbnail.Image = null;
+                }
+            },
+            onDisconnectError: (closingSession, exception) =>
+                SetStatus($"Falha ao encerrar {closingSession.DisplayName}: {exception.InnerException?.Message ?? exception.Message}"));
+
+        if (!closed)
         {
-            SetStatus($"Falha ao encerrar {session.DisplayName}: {exception.InnerException?.Message ?? exception.Message}");
+            return;
         }
 
-        session.DetachStateChanged(OnRdpConnectionStateChanged);
-        _sessions.Remove(session.ServerElement);
-        _sessionTabs.TabPages.Remove(session.Page);
-        if (_sessionTabs.TabCount == 0)
+        if (hostWindow is not null && !hostWindow.IsPrimaryWindow && !hostWindow.IsDisposed)
         {
-            _sessionTabs.SelectedIndex = -1;
-        }
-        else if (_sessionTabs.SelectedIndex < 0 || _sessionTabs.SelectedIndex >= _sessionTabs.TabCount)
-        {
-            _sessionTabs.SelectedIndex = _sessionTabs.TabCount - 1;
-        }
-        if (ReferenceEquals(_thumbnail.Image, session.Thumbnail))
-        {
-            _thumbnail.Image = null;
+            _windowManager.CloseEmptySecondaryWindowIfNeeded(hostWindow);
         }
 
-        session.Dispose();
-        if (_sessions.Count == 0 || !_sessions.Values.Any(candidate => candidate.SupportsThumbnail && IsSessionConnected(candidate)))
+        if (_sessionManager.Count == 0 || !_sessionManager.HasConnectedThumbnailSessions())
         {
             _thumbnailTimer.Stop();
         }
 
-        if (_sessions.Count == 0)
-        {
-            _sessionPanel.Controls.Clear();
-            _sessionPanel.Controls.Add(_sessionPlaceholder);
-        }
-
+        RefreshPrimarySessionPlaceholder();
         UpdateSessionTitles();
         UpdateConnectionViews();
         UpdateCommands();
@@ -4360,14 +4479,16 @@ internal enum SessionKind
 
 internal sealed class RdpSession : IDisposable
 {
+    private bool _disposed;
+
     public RdpSession(XElement serverElement, string displayName)
     {
         ServerElement = serverElement;
         DisplayName = displayName;
         Kind = SessionKind.NativeRdp;
-        RdpHost = new RdpClientHost();
-        Page = new TabPage(displayName) { Padding = new Padding(3) };
-        Page.Controls.Add(RdpHost);
+        Container = new SessionHostContainer(new RdpClientHost());
+        Page = CreateVisualTabPage(displayName);
+        Container.AttachToTabPage(Page);
     }
 
     public RdpSession(
@@ -4380,12 +4501,13 @@ internal sealed class RdpSession : IDisposable
         DisplayName = displayName;
         Kind = SessionKind.GuacamoleWeb;
         GuacamoleReference = guacamoleReference;
-        GuacamoleHost = new GuacamoleSessionHost(guacamoleReference, portalId ?? guacamoleReference.PortalId)
+        GuacamoleSessionHost guacamoleHost = new(guacamoleReference, portalId ?? guacamoleReference.PortalId)
         {
             Dock = DockStyle.Fill
         };
-        Page = new TabPage(displayName) { Padding = new Padding(3) };
-        Page.Controls.Add(GuacamoleHost);
+        Container = new SessionHostContainer(guacamoleHost);
+        Page = CreateVisualTabPage(displayName);
+        Container.AttachToTabPage(Page);
     }
 
     public XElement ServerElement { get; }
@@ -4396,15 +4518,21 @@ internal sealed class RdpSession : IDisposable
 
     public SessionKind Kind { get; }
 
-    public RdpClientHost? RdpHost { get; private set; }
+    public SessionHostContainer Container { get; }
 
-    public GuacamoleSessionHost? GuacamoleHost { get; }
+    public RdpClientHost? RdpHost => Container.RdpHost;
+
+    public GuacamoleSessionHost? GuacamoleHost => Container.GuacamoleHost;
 
     public GuacamoleConnectionReference? GuacamoleReference { get; }
 
-    public TabPage Page { get; }
+    public TabPage Page { get; private set; }
 
     public Bitmap? Thumbnail { get; set; }
+
+    public bool IsDisposed => _disposed;
+
+    public bool IsClosing { get; internal set; }
 
     public RdpConnectionState ConnectionState =>
         Kind == SessionKind.GuacamoleWeb
@@ -4417,11 +4545,51 @@ internal sealed class RdpSession : IDisposable
 
     public bool SupportsThumbnail => Kind == SessionKind.NativeRdp;
 
+    public TabPage CreateVisualTabPage(string title)
+    {
+        return new TabPage(title)
+        {
+            Padding = new Padding(3),
+            Tag = this
+        };
+    }
+
+    public void AttachToPage(TabPage targetPage)
+    {
+        ArgumentNullException.ThrowIfNull(targetPage);
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        targetPage.Tag = this;
+        Container.AttachToTabPage(targetPage);
+        Page = targetPage;
+    }
+
+    public TabPage? DetachFromPage()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        TabPage? detached = Container.DetachFromTabPage();
+        if (detached is not null)
+        {
+            detached.Tag = null;
+        }
+
+        return detached;
+    }
+
+    public void NotifyReparented(Form? ownerForm)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        Container.NotifyReparented(ownerForm);
+    }
+
     public bool OwnsHost(object? sender)
     {
-        return Kind == SessionKind.GuacamoleWeb
-            ? ReferenceEquals(GuacamoleHost, sender)
-            : ReferenceEquals(RdpHost, sender);
+        return Container.OwnsHost(sender);
     }
 
     public void AttachStateChanged(EventHandler<RdpConnectionStateChangedEventArgs> handler)
@@ -4440,7 +4608,10 @@ internal sealed class RdpSession : IDisposable
     {
         if (Kind == SessionKind.GuacamoleWeb)
         {
-            GuacamoleHost!.ConnectionStateChanged -= handler;
+            if (GuacamoleHost is not null)
+            {
+                GuacamoleHost.ConnectionStateChanged -= handler;
+            }
         }
         else if (RdpHost is not null)
         {
@@ -4450,6 +4621,11 @@ internal sealed class RdpSession : IDisposable
 
     public void Disconnect()
     {
+        if (_disposed)
+        {
+            return;
+        }
+
         if (Kind == SessionKind.GuacamoleWeb)
         {
             GuacamoleHost!.DisconnectSession();
@@ -4468,31 +4644,29 @@ internal sealed class RdpSession : IDisposable
 
     public void ReplaceNativeHost()
     {
-        if (Kind != SessionKind.NativeRdp || RdpHost is null)
-        {
-            throw new InvalidOperationException("ReplaceNativeHost aplica-se apenas a sessões NativeRdp.");
-        }
-
-        RdpClientHost previous = RdpHost;
-        Page.Controls.Remove(previous);
-        RdpHost = new RdpClientHost();
-        Page.Controls.Add(RdpHost);
-        previous.Dispose();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        Container.ReplaceRdpHost(new RdpClientHost());
         ClearThumbnail();
     }
 
     public void Dispose()
     {
-        ClearThumbnail();
-        if (Kind == SessionKind.GuacamoleWeb)
+        if (_disposed)
         {
-            GuacamoleHost?.Dispose();
-        }
-        else
-        {
-            RdpHost?.Dispose();
+            return;
         }
 
-        Page.Dispose();
+        _disposed = true;
+        ClearThumbnail();
+
+        TabPage? currentPage = Page;
+        Container.DetachFromTabPage();
+        Container.Dispose();
+
+        if (currentPage is not null && !currentPage.IsDisposed)
+        {
+            currentPage.Tag = null;
+            currentPage.Dispose();
+        }
     }
 }

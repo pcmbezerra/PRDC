@@ -1,4 +1,4 @@
-# PRDC Architecture & Engineering Reference (v1.4.0)
+# PRDC Architecture & Engineering Reference (v1.5.0)
 
 PRDC is a focused Remote Desktop connection manager for Windows built on .NET 10 (Windows Forms). It provides unified management for traditional RDCMan `.rdg` files and Apache Guacamole portals inside a persistent, multi-source workspace.
 
@@ -8,11 +8,21 @@ PRDC is a focused Remote Desktop connection manager for Windows built on .NET 10
 
 ```mermaid
 graph TD
-    UI["MainForm / UI Layer (owns _sessions and _sessionTabs)"] --> WM[WorkspaceManager]
+    UI["MainForm (Primary ISessionWindowHost)"] --> SM[SessionManager]
+    UI --> WNM[WindowManager]
+    UI --> STC[SessionTransferCoordinator]
+    UI --> TSC[SessionTabStripController]
+    UI --> WM[WorkspaceManager]
     UI --> FM[FavoriteManager]
     UI --> SCM[SearchCatalogManager]
     UI --> QO[QuickOpenOverlayForm]
     UI --> TM[ThemeManager]
+
+    WNM --> SWF["SessionWindowForm (Secondary STA Windows)"]
+    SWF --> STC
+    SWF --> TSC
+    STC --> SM
+    STC --> WNM
 
     WM --> WDoc[(workspace.json)]
     WM --> CS[IConnectionSource Collections]
@@ -32,10 +42,11 @@ graph TD
     GSE --> CS
     GSE --> FM
 
-    UI --> RS["RdpSession (_sessions / TabPage owner)"]
+    SM --> RS["RdpSession (Logical Session)"]
     RS --> SC[SessionContext Metadata Binding]
-    RS --> RDP[RdpClientHost: mstscax.dll ActiveX]
-    RS --> GUAC[GuacamoleSessionHost: WebView2]
+    RS --> SHC["SessionHostContainer (1:1 Stable Host Owner)"]
+    SHC --> RDP[RdpClientHost: mstscax.dll ActiveX]
+    SHC --> GUAC[GuacamoleSessionHost: WebView2]
     GUAC --> WVP[WebView2EnvironmentPool]
     WVP --> WVCache["WebView2/portals/{portalId:N}/"]
 ```
@@ -71,8 +82,8 @@ Two concrete implementations exist:
 1. **`RdgFileSource`:** Represents a physical or new RDCMan `.rdg` document. Tracks unsaved modifications, file paths, and handles load, save (`Ctrl+S`), and save-as operations. If a file is moved or deleted, it transitions to a graceful `IsMissing` state.
 2. **`GuacamoleInventorySource`:** Represents an imported Apache Guacamole portal. Associated with a canonical `PortalId`, it holds an in-memory `RdgDocument` projection alongside a dictionary mapping server XML elements to their `GuacamoleConnectionReference` parameters.
 
-### 2.2. Session Ownership (`RdpSession`) and Context Isolation (`SessionContext`)
-To track originating sources reliably across concurrent RDG and Guacamole connections, `MainForm` maintains session ownership and attaches a `SessionContext` metadata object to each active `RdpSession`:
+### 2.2. Session Ownership (`SessionManager`, `SessionHostContainer`, `RdpSession`) and Context Isolation (`SessionContext`)
+To track originating sources reliably across concurrent RDG and Guacamole connections and prepare Multi-Window tab movement (`RFC-007`), `SessionManager` acts as the single source of truth for logical session registration and lifecycle, attaching a `SessionContext` metadata object to each active `RdpSession`:
 
 ```csharp
 internal sealed class SessionContext
@@ -85,10 +96,12 @@ internal sealed class SessionContext
 }
 ```
 
-- **Actual Ownership in `1.4.0`:** `MainForm` owns the session collection `_sessions` (keyed by `XElement` via `ReferenceEqualityComparer`) and the UI containers (`_sessionTabs.TabPages`). Each `RdpSession` owns its `TabPage`, `Thumbnail`, and transport control (`RdpClientHost` or `GuacamoleSessionHost`).
-- **Context Binding:** When `MainForm.GetOrCreateSession` creates a session, it assigns `session.Context = new SessionContext(source.Id, source.DisplayName, server.Element, session)` so session lookups, source closing (`CloseSessionsForSource`), and tab-to-active-source synchronization remain isolated across homonymous servers from distinct origins.
+- **Ownership Model (`RFC-007` Packages 1 & 2):** `SessionManager` owns the unique session registry (indexed by `XElement` reference equality and `SessionId`), preventing duplicates and coordinating scoped disposal across all windows. `WindowManager` maintains the exclusive 1:1 mapping between each `SessionId` and its current `ISessionWindowHost` (`MainForm` or `SessionWindowForm`, all on the same STA UI thread), auto-closing empty secondary windows and coordinating global shutdown from `MainForm`.
+- **Stable Host Container & Transactional Transfers (`SessionHostContainer` / `SessionTransferCoordinator`):** Each `RdpSession` holds a 1:1 `SessionHostContainer : UserControl` that owns the native transport control (`RdpClientHost` or `GuacamoleSessionHost`). `TabPage` acts as a disposable visual view; `SessionTransferCoordinator` handles both intra-window reordering and cross-window movement atomically (blocking unsafe states such as `Connecting` cross-window, `IsLogOffPending`, `IsClosing`, or reentrant transfers), with atomic rollback and host preservation even if rollback fails.
+- **Shared Tab Strip UX (`SessionTabStripController`):** Both `MainForm` and `SessionWindowForm` delegate owner-drawn tab rendering, close buttons, multi-window context menus, and intra-window / cross-window / tear-off drag-and-drop to `SessionTabStripController`.
+- **Context Binding:** When `SessionManager.GetOrCreate` creates a session, it assigns `session.Context = new SessionContext(source.Id, source.DisplayName, server.Element, session)` so session lookups, source closing (`CloseSessionsForSource`), tab reordering, and tab-to-active-source synchronization remain isolated across homonymous servers from distinct origins.
 - Native RDP sessions use `RdpClientHost` (`mstscax.dll`) with cascading dynamic COM fallback (`MsRdpClient11` down to `MsRdpClient6`).
-- Guacamole sessions use `GuacamoleSessionHost` (Microsoft Edge WebView2) with fail-closed URI origin/path canonicalization (`IsAllowedUri`).
+- Guacamole sessions use `GuacamoleSessionHost` (Microsoft Edge WebView2 with `ReparentableWebView2` public `OnParentChanged`/`OnLocationChanged` top-level rebinding and no private reflection) with fail-closed URI origin/path canonicalization (`IsAllowedUri`).
 
 ### 2.3. Shared WebView2 Environment Pool (`WebView2EnvironmentPool`)
 Apache Guacamole sessions communicate with `guacd` over WebSocket tunnels embedded in WebView2. Spawning independent browser environments for each tab wastes RAM and OS handles.
@@ -101,7 +114,7 @@ Apache Guacamole sessions communicate with `guacd` over WebSocket tunnels embedd
 
 ## 3. Multi-Portal Guacamole Management (`GuacamolePortalManager`)
 
-PRDC `1.4.0` manages multiple concurrent Guacamole portals:
+PRDC `1.5.0` manages multiple concurrent Guacamole portals:
 - **Canonical Storage:** Each portal is assigned a `Guid` (`PortalId`) and stores metadata (`portal.json`) and its inventory cache (`inventory.json`) under `%LOCALAPPDATA%\PRDC\Portals\{portalId:N}\`.
 - **Atomic Transactional Pipeline:** Inventory saves utilize `WriteThrough`, temporary `.tmp` file staging, round-trip validation, and atomic replacement via `File.Replace` (keeping `.bak` recovery support).
 - **Defensive Limits:** Structural validation guards against oversized or malformed payloads (maximum 50 MB file size, maximum 64 tree depth levels, maximum 100,000 groups and 100,000 connections).

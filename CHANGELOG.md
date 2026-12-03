@@ -6,6 +6,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-03
+
+### Added
+
+- **RFC-007 — Multi-Window & Tab Management (`CLOSED`):**
+  - **Fundação arquitetural (`SessionManager` + `SessionHostContainer`):** Ownership lógico centralizado e contêiner `UserControl` 1:1 estável por sessão (`RdpClientHost` / `GuacamoleSessionHost`), desacoplando o ciclo de vida da sessão das `TabPage`s visuais descartáveis.
+  - **Gerenciamento de múltiplas janelas (`WindowManager` + `SessionWindowForm`):** Janela principal (`MainForm`) e janelas secundárias leves executadas na mesma thread STA de UI, mantendo associação exclusiva `1:1` (`SessionId -> ISessionWindowHost`), fechamento automático de secundárias vazias e devolução segura de sessões à janela principal ao fechar uma janela secundária (com cancelamento caso alguma transferência falhe).
+  - **Transferência transacional e UX compartilhada (`SessionTransferCoordinator` + `SessionTabStripController`):** Reordenação intra-janela e movimentação cross-window/tear-off por drag-and-drop e menu de contexto (`Destacar para nova janela`, `Mover para janela`, `Retornar para janela principal`), bloqueio preventivo para estados inseguros (`IsClosing`, `IsLogOffPending`, `Connecting` cross-window) e reentrância, rollback atômico preservando o host vivo e ativação automática da janela hospedeira via Árvore, Favoritos e Quick Open (`Ctrl+P`).
+  - **Sincronização `WebView2` sem reflexão privada (`ReparentableWebView2`):** Rebind limpo dos eventos `Move`/`LocationChanged` da janela pai atual após reparenting, com desinscrição garantida em `Dispose()`.
+- **Diagnóstico e Regressão (`tests/PRDC.Tests` + `tools/PRDC.MultiWindowPoC`):**
+  - Suíte automatizada offline ampliada para **129 testes obrigatórios** (preservando os **108 testes** da baseline publicada `v1.4.0` + **21 novos testes** de unidade, integração STA, rollback, ciclo de vida e stress de 100 transferências cross-window), mantendo validação de 20.000 conexões e filtro `TestCategory!=Environment`.
+  - Ferramenta diagnóstica isolada em [`tools/PRDC.MultiWindowPoC/`](tools/PRDC.MultiWindowPoC/README.md) (fora da `PRDC.sln`, executada sem falhas em `17/17` checks e `300` transferências automatizadas).
+- **Documentação e Governança `1.5.0`:**
+  - Especificação consolidada [`docs/project/RFC-007_MULTI_WINDOW_AND_TABS.md`](docs/project/RFC-007_MULTI_WINDOW_AND_TABS.md), novo contexto oficial [`docs/project/PRDC_MASTER_CONTEXT_v1.5.0.md`](docs/project/PRDC_MASTER_CONTEXT_v1.5.0.md) e checklist [`docs/project/PRDC_HOMOLOGATION_CHECKLIST_v1.5.0.md`](docs/project/PRDC_HOMOLOGATION_CHECKLIST_v1.5.0.md) registrando homologações manuais da PoC (`9/9`), Pacote 1 (`7/7`) e Pacote 2 (`9/9`) aprovadas pelo mantenedor em `02/12/2026`.
+
+### Changed
+
+- Atualização dos metadados do produto em `PRDC.csproj` para `1.5.0`, atualização do mínimo obrigatório do Quality Gate em `.github/workflows/build.yml` de `108` para `129` testes, e validação controlada de performance comparando `v1.4.0` isolada vs `1.5.0` sem regressão (`PopulateTree` `1.090,60 ms` -> `1.000,69 ms`).
+- Preservação integral de Multi-RDG, Multi-Guacamole, Workspace persistente, Favoritos Globais, Busca Global / Quick Open, isolamento WebView2 por `PortalId`, hardening de URIs Guacamole e correções `BUG-01` a `BUG-08`.
+
 ## [1.4.0] - 2026-12-02
 
 ### Added
@@ -183,6 +203,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - ActiveX cleanup no longer raises a JIT exception when its COM wrapper was already released.
 
 [Unreleased]: https://github.com/pcmbezerra/PRDC/compare/v1.4.0...HEAD
+[1.5.0]: https://github.com/pcmbezerra/PRDC/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/pcmbezerra/PRDC/compare/v1.4.0-rc1...v1.4.0
 [1.4.0-RC1]: https://github.com/pcmbezerra/PRDC/compare/v1.2.2...v1.4.0-rc1
 [1.2.2]: https://github.com/pcmbezerra/PRDC/compare/v1.2.0...v1.2.2

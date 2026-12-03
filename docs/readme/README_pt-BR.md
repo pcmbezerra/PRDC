@@ -21,7 +21,7 @@
 > A fonte oficial do PRDC é [pcmbezerra/PRDC](https://github.com/pcmbezerra/PRDC).
 > O PRDC é um projeto independente, sem afiliação ou endosso da Microsoft.
 
-O PRDC `1.4.0` organiza endpoints de Área de Trabalho Remota distribuídos em múltiplos arquivos `.rdg` (compatíveis com o RDCMan) e portais Apache Guacamole dentro de um workspace persistente unificado. Conexões `.rdg` tradicionais utilizam diretamente o controle ActiveX de Área de Trabalho Remota do Windows (`mstscax.dll`), enquanto conexões importadas de portais Apache Guacamole são abertas em abas de sessão do PRDC via Microsoft Edge WebView2 através do cliente web oficial do Guacamole e `guacd`.
+O PRDC `1.5.0` organiza endpoints de Área de Trabalho Remota distribuídos em múltiplos arquivos `.rdg` (compatíveis com o RDCMan) e portais Apache Guacamole dentro de um workspace persistente unificado com suporte a múltiplas janelas. Conexões `.rdg` tradicionais utilizam diretamente o controle ActiveX de Área de Trabalho Remota do Windows (`mstscax.dll`), enquanto conexões importadas de portais Apache Guacamole são abertas em abas de sessão do PRDC via Microsoft Edge WebView2 através do cliente web oficial do Guacamole e `guacd`.
 
 ---
 
@@ -35,7 +35,8 @@ O PRDC `1.4.0` organiza endpoints de Área de Trabalho Remota distribuídos em m
 - **Sessões Remotas Híbridas:**
   - **RDP Nativo (`mstscax.dll`):** Resolução dinâmica em cascata (MsRdpClient11 até MsRdpClient6) garantindo compatibilidade no Windows 10, Windows 11 e Windows Server (2016-2025).
   - **Apache Guacamole (WebView2):** Abas de sessão isoladas gerenciadas por `WebView2EnvironmentPool` (`%LOCALAPPDATA%\PRDC\WebView2\portals\{portalId:N}\`), monitoramento de saúde do túnel e redimensionamento dinâmico de resolução via sensores DOM nativos.
-- **Isolamento de Contexto (`SessionContext`):** Cada sessão aberta preserva metadados de contexto (`SessionId`, `SourceId`, `SourceDisplayName`, `ServerElement`) vinculando-a à respectiva origem ou portal.
+- **Multi-Window e Gerenciamento de Abas (`RFC-007`):** Reordene abas por drag-and-drop na mesma janela, destaque abas para janelas secundárias (`SessionWindowForm`), mova sessões entre janelas e monitores (drag-and-drop ou menu de contexto) e retorne abas para a janela principal sem desconectar, reconectar ou recriar sessões RDP (`mstscax.dll`) e Guacamole (`WebView2`).
+- **Ownership e Isolamento de Contexto (`SessionManager` / `SessionHostContainer` / `SessionContext`):** Registro único de sessões acoplado a contêineres 1:1 estáveis com rollback transacional e metadados de contexto (`SessionId`, `SourceId`, `SourceDisplayName`, `ServerElement`) vinculando cada sessão à sua origem ou portal.
 - **Temas Visuais:** Suporte integral aos temas Claro, Escuro e do Sistema do Windows, estendendo o Dark Mode para menus, árvore de navegação, abas e diálogos.
 - **Modo Tela Cheia (`F11`):** Visualização imersiva sem bordas com retorno transparente via `Esc` ou `F11`.
 - **Indicadores de Estado:** Indicadores coloridos por ponto (vermelho: desconectado, amarelo: conectando, verde: sessão ativa conectada, azul: sessões conectadas em segundo plano).

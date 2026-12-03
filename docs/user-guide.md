@@ -1,4 +1,4 @@
-# Guia do Usuário — PRDC (v1.4.0)
+# Guia do Usuário — PRDC (v1.5.0)
 
 Bem-vindo ao Guia Oficial do Usuário do **PRDC (Remote Desktop Connection Manager)**. Este documento apresenta todas as funcionalidades, atalhos e fluxos operacionais para administração ágil de conexões remotas.
 
@@ -105,13 +105,19 @@ O PRDC conecta-se diretamente a servidores Apache Guacamole via API REST e execu
 
 ---
 
-### 2.5. Sessões Remotas e Customização Visual
-- **Gerenciamento de Abas de Sessão:**
-  - Cada conexão abre em uma aba dedicada.
-  - O botão `×` na aba encerra a sessão individualmente.
-  - Pressione `Ctrl+Shift+D` para desconectar a sessão em foco.
+### 2.5. Sessões Remotas, Múltiplas Janelas e Customização Visual
+- **Gerenciamento e Reordenação de Abas (`RFC-007`):**
+  - Cada conexão abre em uma aba dedicada sem duplicar sessões já abertas.
+  - Arraste qualquer aba horizontalmente na barra de abas para reordená-la à esquerda ou à direita sem desconectar ou recriar a sessão RDP ou Guacamole. Pressione `Esc` antes de soltar (ou solte fora de área válida) para cancelar o arraste.
+  - O botão `×` na aba ou `Ctrl+W` encerra a sessão individualmente.
+  - Pressione `Ctrl+Shift+D` para desconectar a sessão em foco e `Ctrl+Shift+R` para reconectar.
+- **Múltiplas Janelas (`Multi-Window`):**
+  - **Destacar aba:** clique com o botão direito sobre a aba → **Destacar para nova janela**, ou arraste a aba para uma área livre de qualquer monitor.
+  - **Mover entre janelas e monitores:** arraste uma aba diretamente sobre a barra/janela de destino, ou use **Mover para janela >** no menu de contexto da aba. Janelas secundárias podem ser posicionadas livremente em outros monitores mantendo as sessões ativas.
+  - **Retornar e fechar com segurança:** use **Retornar para janela principal** no menu da aba, ou feche a janela secundária pelo `×` — todas as sessões abertas nela são devolvidas automaticamente à janela principal sem desconexão. Janelas secundárias que ficarem vazias após movimentação fecham-se automaticamente.
+  - **Ativação automática:** acionar uma conexão via Árvore, Favoritos ou Quick Open (`Ctrl+P`) quando ela já está aberta em uma janela secundária traz essa janela e a respectiva aba diretamente para foco.
 - **Modo Tela Cheia (`F11`):**
   - Ideal para sessões de longa duração. Pressione `F11` para ocultar os menus e barras de status do PRDC. Para retornar, pressione `Esc` ou `F11`.
 - **Temas Claro e Escuro:**
-  - Acesse o menu `Exibir > Tema` e escolha entre `Claro`, `Escuro` ou `Usar tema do Windows`. A aplicação adapta-se em tempo real sem necessidade de reinício.
+  - Acesse o menu `Exibir > Tema` e escolha entre `Claro`, `Escuro` ou `Usar tema do Windows`. A aplicação adapta-se em tempo real em todas as janelas sem necessidade de reinício.
 
