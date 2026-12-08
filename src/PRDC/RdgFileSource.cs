@@ -98,6 +98,19 @@ internal sealed class RdgFileSource : IConnectionSource
 
     public bool IsDirty => _isExplicitlyDirty || Document.IsDirty;
 
+    internal bool IsExplicitlyDirty => _isExplicitlyDirty;
+
+    internal void RestoreDirtyState(bool isExplicitlyDirty, bool documentDirty)
+    {
+        bool wasDirty = IsDirty;
+        _isExplicitlyDirty = isExplicitlyDirty;
+        Document.RestoreDirtyState(documentDirty);
+        if (wasDirty != IsDirty)
+        {
+            DirtyChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     public IReadOnlyDictionary<XElement, GuacamoleConnectionReference> GuacamoleReferences => EmptyReferences;
 
     public event EventHandler? DirtyChanged;

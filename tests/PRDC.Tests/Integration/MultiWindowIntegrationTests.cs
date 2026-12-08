@@ -804,6 +804,11 @@ public sealed class MultiWindowIntegrationTests
             IntPtr guacHostHwnd = guac.GuacamoleHost!.Handle;
             IntPtr guacWebViewHwnd = guac.GuacamoleHost.InnerWebView.Handle;
 
+            Application.DoEvents();
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            Application.DoEvents();
+
             using Process proc = Process.GetCurrentProcess();
             uint gdiBefore = GetGuiResources(proc.Handle, 0);
             uint userBefore = GetGuiResources(proc.Handle, 1);

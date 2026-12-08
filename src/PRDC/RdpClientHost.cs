@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 
 namespace PRDC;
 
@@ -57,6 +58,9 @@ internal sealed class RdpClientHost : AxHost
     ];
 
     private static readonly Lazy<RdpControlDescriptor?> ActiveControlDescriptor = new(DiscoverSupportedControl);
+    private const int WmKeyDown = 0x0100;
+    private const int WmSysKeyDown = 0x0104;
+    private const string NativeInputWindowClassName = "IHWindowClass";
     private const uint PrintWindowRenderFullContent = 0x00000002;
     private const int MinimumSessionDimension = 200;
     private const int LeftWindowsScanCode = 0x5B;
@@ -67,14 +71,25 @@ internal sealed class RdpClientHost : AxHost
     private const uint KeyEventScanCode = 0x0008;
     private readonly System.Windows.Forms.Timer _stateTimer = new() { Interval = 250 };
     private readonly System.Windows.Forms.Timer _resizeTimer = new() { Interval = 250 };
+    private readonly RdpInputWindowInterceptor _inputWindowInterceptor;
     private ConnectionPointCookie? _eventCookie;
     private RdpClientEventSink? _eventSink;
     private object? _client;
     private bool _connectionRequested;
-    private bool _disposed;
+    private volatile bool _disposed;
+    private int _localShortcutDispatchPending;
     private bool _logOffPending;
     private string _lastStateMessage = string.Empty;
     private Size _lastSessionSize;
+    private readonly List<string> _sanitizedDiagnosticEvents = [];
+
+    public int LastDisconnectReason { get; private set; }
+
+    public int LastExtendedDisconnectReason { get; private set; }
+
+    public string LastDisconnectDescription { get; private set; } = string.Empty;
+
+    internal IReadOnlyList<string> SanitizedDiagnosticEvents => _sanitizedDiagnosticEvents;
 
     public static RdpControlDescriptor? ActiveDescriptor => ActiveControlDescriptor.Value;
 
@@ -89,6 +104,7 @@ internal sealed class RdpClientHost : AxHost
     public RdpClientHost() : base(GetActiveRdpClassId())
     {
         Dock = DockStyle.Fill;
+        _inputWindowInterceptor = new RdpInputWindowInterceptor(OnNativeInputShortcutIntercepted);
         _stateTimer.Tick += (_, _) => PollState();
         _resizeTimer.Tick += (_, _) => ApplySessionSize();
     }
@@ -202,11 +218,153 @@ internal sealed class RdpClientHost : AxHost
 
     public event EventHandler<RdpConnectionStateChangedEventArgs>? ConnectionStateChanged;
 
+    internal event EventHandler<Keys>? LocalShortcutRequested;
+
+    internal IntPtr AttachedInputWindowHandle => _inputWindowInterceptor.Handle;
+
     public RdpConnectionState ConnectionState { get; private set; }
 
     public bool IsLogOffPending => _logOffPending;
 
     public string Server { get; private set; } = string.Empty;
+
+    public override bool PreProcessMessage(ref Message msg)
+    {
+        if (msg.Msg is WmKeyDown or WmSysKeyDown)
+        {
+            Keys keyData = ((Keys)(int)msg.WParam & Keys.KeyCode) | ModifierKeys;
+            if (IsHostManagedShortcut(keyData) && ProcessCmdKey(ref msg, keyData))
+            {
+                return true;
+            }
+        }
+
+        return base.PreProcessMessage(ref msg);
+    }
+
+    internal static bool IsHostManagedShortcut(Keys keyData)
+    {
+        return keyData == (Keys.Control | Keys.Shift | Keys.R)
+            || keyData == (Keys.Control | Keys.Shift | Keys.D)
+            || keyData == (Keys.Control | Keys.W)
+            || keyData == (Keys.Control | Keys.P)
+            || keyData == Keys.F11;
+    }
+
+    internal static bool IsNativeInputManagedShortcut(Keys keyData)
+    {
+        return keyData == (Keys.Control | Keys.Shift | Keys.R)
+            || keyData == (Keys.Control | Keys.Shift | Keys.D);
+    }
+
+    internal bool EnsureInputWindowAttached()
+    {
+        if (_disposed || IsDisposed || !IsHandleCreated)
+        {
+            return false;
+        }
+
+        IntPtr current = _inputWindowInterceptor.Handle;
+        if (current != IntPtr.Zero && IsWindow(current) && IsChild(Handle, current))
+        {
+            return true;
+        }
+
+        IntPtr inputHwnd = FindNativeInputWindowHandle(Handle);
+        if (inputHwnd == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        bool attached = _inputWindowInterceptor.Attach(inputHwnd);
+        if (attached)
+        {
+            RecordSanitizedDiagnostic("InputWindowAttached");
+        }
+
+        return attached;
+    }
+
+    internal void DetachInputWindowInterceptor()
+    {
+        _inputWindowInterceptor.Detach();
+    }
+
+    internal bool AttachInputWindowForTesting(IntPtr hWnd)
+    {
+        return _inputWindowInterceptor.Attach(hWnd);
+    }
+
+    internal void SetModifierKeysProviderForTesting(Func<Keys>? provider)
+    {
+        _inputWindowInterceptor.SetModifierKeysProvider(provider);
+    }
+
+    private void OnNativeInputShortcutIntercepted(Keys keyData)
+    {
+        if (_disposed || Interlocked.CompareExchange(ref _localShortcutDispatchPending, 1, 0) != 0)
+        {
+            return;
+        }
+
+        try
+        {
+            if (IsDisposed || !IsHandleCreated)
+            {
+                Interlocked.Exchange(ref _localShortcutDispatchPending, 0);
+                return;
+            }
+
+            BeginInvoke(new Action(() => DispatchLocalShortcutOnUiThread(keyData)));
+        }
+        catch (Exception exception) when (exception is ObjectDisposedException or InvalidOperationException)
+        {
+            Interlocked.Exchange(ref _localShortcutDispatchPending, 0);
+        }
+    }
+
+    private void DispatchLocalShortcutOnUiThread(Keys keyData)
+    {
+        try
+        {
+            if (_disposed || IsDisposed || !Visible)
+            {
+                return;
+            }
+
+            RecordSanitizedDiagnostic($"LocalShortcutIntercepted({keyData})");
+            LocalShortcutRequested?.Invoke(this, keyData);
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _localShortcutDispatchPending, 0);
+        }
+    }
+
+    private static IntPtr FindNativeInputWindowHandle(IntPtr rootHandle)
+    {
+        IntPtr found = IntPtr.Zero;
+        EnumChildWindows(
+            rootHandle,
+            (childHandle, _) =>
+            {
+                System.Text.StringBuilder className = new(64);
+                int length = GetClassName(childHandle, className, className.Capacity);
+                if (length > 0 && string.Equals(className.ToString(), NativeInputWindowClassName, StringComparison.OrdinalIgnoreCase))
+                {
+                    found = childHandle;
+                    return false;
+                }
+
+                return true;
+            },
+            IntPtr.Zero);
+        return found;
+    }
+
+    public RdpGatewaySettings GatewaySettings { get; private set; } = RdpGatewaySettings.Disabled;
+
+    public RdpConnectionRoutingSettings RoutingSettings { get; private set; } = RdpConnectionRoutingSettings.None;
 
     public Bitmap? CaptureThumbnail(Size maximumSize)
     {
@@ -244,7 +402,10 @@ internal sealed class RdpClientHost : AxHost
         return thumbnail;
     }
 
-    public void ConnectTo(string server)
+    public void ConnectTo(
+        string server,
+        RdpGatewaySettings? gatewaySettings = null,
+        RdpConnectionRoutingSettings? routingSettings = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(server);
 
@@ -253,17 +414,63 @@ internal sealed class RdpClientHost : AxHost
             throw new InvalidOperationException("Já existe uma conexão RDP ativa.");
         }
 
+        RdpGatewaySettings effectiveGateway = gatewaySettings ?? RdpGatewaySettings.Disabled;
+        if (effectiveGateway.Enabled && effectiveGateway.HasUnsupportedConfiguration)
+        {
+            throw new InvalidOperationException(
+                effectiveGateway.UnsupportedReason ?? "Configuração de RD Gateway incompatível; conexão abortada para evitar fallback direto.");
+        }
+
+        RdpConnectionRoutingSettings effectiveRouting = routingSettings ?? RdpConnectionRoutingSettings.None;
+        if (effectiveRouting.HasUnsupportedConfiguration)
+        {
+            throw new InvalidOperationException(
+                effectiveRouting.UnsupportedReason ?? "Configuração de roteamento RD Connection Broker incompatível; conexão abortada.");
+        }
+
         object client = EnsureClient();
         Server = server.Trim();
+        GatewaySettings = effectiveGateway;
+        RoutingSettings = effectiveRouting;
         Size sessionSize = GetSessionSize();
 
-        SetProperty(client, "Server", Server);
+        ConfigureClientBeforeConnect(client, Server, sessionSize, effectiveGateway, effectiveRouting);
+
+        _connectionRequested = true;
+        _lastSessionSize = sessionSize;
+        SetState(RdpConnectionState.Connecting, $"Conectando a {Server}...");
+
+        try
+        {
+            RecordSanitizedDiagnostic(
+                $"ConnectRequested(gw={effectiveGateway.Enabled},lbi={!string.IsNullOrEmpty(effectiveRouting.LoadBalanceInfo)},redir={effectiveRouting.UseRedirectionServerName})");
+            InvokeMethod(client, "Connect");
+            EnsureInputWindowAttached();
+            _stateTimer.Start();
+        }
+        catch (Exception ex)
+        {
+            _connectionRequested = false;
+            RecordSanitizedDiagnostic($"ConnectFailed(hr=0x{ex.HResult:X8},type={ex.GetType().Name})");
+            SetState(RdpConnectionState.Disconnected, $"Falha ao iniciar a conexão com {Server}.");
+            throw;
+        }
+    }
+
+    internal static void ConfigureClientBeforeConnect(
+        object client,
+        string server,
+        Size sessionSize,
+        RdpGatewaySettings gatewaySettings,
+        RdpConnectionRoutingSettings? routingSettings = null)
+    {
+        SetProperty(client, "Server", server);
         SetProperty(client, "DesktopWidth", sessionSize.Width);
         SetProperty(client, "DesktopHeight", sessionSize.Height);
         SetProperty(client, "ColorDepth", 32);
-        SetOptionalProperty(client, "ConnectingText", $"Conectando a {Server}...");
-        SetOptionalProperty(client, "ConnectedStatusText", $"Conectado a {Server}");
-        SetOptionalProperty(client, "DisconnectedText", $"Desconectado de {Server}");
+        SetOptionalProperty(client, "ConnectingText", $"Conectando a {server}...");
+        SetOptionalProperty(client, "ConnectedStatusText", $"Conectado a {server}");
+        SetOptionalProperty(client, "DisconnectedText", $"Desconectado de {server}");
         object? securedSettings = GetOptionalProperty(client, "SecuredSettings2")
             ?? GetOptionalProperty(client, "SecuredSettings");
         if (securedSettings is not null)
@@ -285,20 +492,356 @@ internal sealed class RdpClientHost : AxHost
             SetOptionalProperty(advancedSettings, "RedirectClipboard", true);
         }
 
-        _connectionRequested = true;
-        _lastSessionSize = sessionSize;
-        SetState(RdpConnectionState.Connecting, $"Conectando a {Server}...");
+        ConfigureTransportSettings(client, gatewaySettings);
+        ConfigureRoutingSettings(client, advancedSettings, routingSettings ?? RdpConnectionRoutingSettings.None);
+    }
 
+    /// <summary>
+    /// Configura LoadBalanceInfo (IMsRdpClientAdvancedSettings) e UseRedirectionServerName
+    /// (IMsRdpPreferredRedirectionInfo) antes de Connect(), em modo estritamente fail-closed
+    /// com read-back defensivo e reset explícito para conexões sem Broker/Redirecionamento.
+    /// </summary>
+    internal static void ConfigureRoutingSettings(
+        object client,
+        object? advancedSettings,
+        RdpConnectionRoutingSettings routingSettings)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(routingSettings);
+
+        if (routingSettings.HasUnsupportedConfiguration)
+        {
+            throw new InvalidOperationException(
+                routingSettings.UnsupportedReason ?? "Configuração de roteamento RD Connection Broker incompatível; conexão abortada.");
+        }
+
+        if (!routingSettings.HasRouting)
+        {
+            // Isolamento explícito: limpa estado residual de Broker/Redirection em conexões diretas.
+            if (advancedSettings is not null)
+            {
+                TryClearLoadBalanceInfo(advancedSettings);
+            }
+
+            if (client is IMsRdpPreferredRedirectionInfo prefReset)
+            {
+                try
+                {
+                    prefReset.UseRedirectionServerName = false;
+                }
+                catch (Exception exception) when (IsInteropFailure(exception))
+                {
+                    // Controle não exigia redirecionamento neste modo direto.
+                }
+            }
+
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(routingSettings.LoadBalanceInfo))
+        {
+            if (advancedSettings is null)
+            {
+                throw new InvalidOperationException(
+                    "O controle ActiveX RDP instalado não expõe IMsRdpClientAdvancedSettings para configurar LoadBalanceInfo; conexão abortada.");
+            }
+
+            byte[] expectedBytes = RdpConnectionRoutingSettings.FormatLoadBalanceInfoBytesForCom(routingSettings.LoadBalanceInfo);
+            SetAndVerifyLoadBalanceInfo(advancedSettings, expectedBytes, routingSettings.LoadBalanceInfo);
+        }
+        else if (advancedSettings is not null)
+        {
+            TryClearLoadBalanceInfo(advancedSettings);
+        }
+
+        if (routingSettings.UseRedirectionServerName)
+        {
+            if (client is not IMsRdpPreferredRedirectionInfo prefRedir)
+            {
+                throw new InvalidOperationException(
+                    "O controle ActiveX RDP instalado não expõe IMsRdpPreferredRedirectionInfo para configurar UseRedirectionServerName; conexão abortada.");
+            }
+
+            prefRedir.UseRedirectionServerName = true;
+            if (!prefRedir.UseRedirectionServerName)
+            {
+                throw new InvalidOperationException(
+                    "Falha na confirmação de leitura (read-back) de UseRedirectionServerName no ActiveX; conexão abortada.");
+            }
+        }
+        else if (client is IMsRdpPreferredRedirectionInfo prefDisable)
+        {
+            prefDisable.UseRedirectionServerName = false;
+        }
+    }
+
+    /// <summary>
+    /// Transmite LoadBalanceInfo como BSTR binário exato via SysAllocStringByteLen + IDispatch,
+    /// preservando comprimentos UTF-8 ímpares sem adicionar espaços ou padding ao identificador da coleção,
+    /// e confirma read-back byte a byte via SysStringByteLen.
+    /// </summary>
+    internal static void SetAndVerifyLoadBalanceInfo(object advancedSettings, byte[] expectedUtf8Bytes, string opaqueValue)
+    {
+        if (Marshal.IsComObject(advancedSettings))
+        {
+            if (advancedSettings is not IDispatchRaw dispatch)
+            {
+                throw new InvalidOperationException(
+                    "O objeto AdvancedSettings COM não expõe IDispatch para configurar LoadBalanceInfo binário; conexão abortada.");
+            }
+
+            SetLoadBalanceInfoRawBstr(dispatch, expectedUtf8Bytes);
+            byte[] readBackBytes = GetLoadBalanceInfoRawBstr(dispatch);
+            if (!expectedUtf8Bytes.AsSpan().SequenceEqual(readBackBytes))
+            {
+                throw new InvalidOperationException(
+                    $"Falha na confirmação de leitura binária (read-back) de LoadBalanceInfo no ActiveX (esperado {expectedUtf8Bytes.Length} bytes, lido {readBackBytes.Length} bytes); conexão abortada.");
+            }
+
+            return;
+        }
+
+        // Caminho determinístico para dublês gerenciados em testes unitários.
+        string expectedText = RdpConnectionRoutingSettings.FormatLoadBalanceInfoForCom(opaqueValue);
+        SetProperty(advancedSettings, "LoadBalanceInfo", expectedText);
+        string? appliedText = Convert.ToString(GetProperty(advancedSettings, "LoadBalanceInfo"), CultureInfo.InvariantCulture);
+        if (!string.Equals(appliedText, expectedText, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "Falha na confirmação de leitura (read-back) de LoadBalanceInfo; conexão abortada para evitar roteamento incorreto.");
+        }
+    }
+
+    internal static byte[] ReadLoadBalanceInfoRawBytesForTesting(object advancedSettings)
+    {
+        if (advancedSettings is IDispatchRaw dispatch)
+        {
+            return GetLoadBalanceInfoRawBstr(dispatch);
+        }
+
+        string? text = Convert.ToString(GetProperty(advancedSettings, "LoadBalanceInfo"), CultureInfo.InvariantCulture);
+        return string.IsNullOrEmpty(text) ? [] : System.Text.Encoding.UTF8.GetBytes(text);
+    }
+
+    private static void TryClearLoadBalanceInfo(object advancedSettings)
+    {
         try
         {
-            InvokeMethod(client, "Connect");
-            _stateTimer.Start();
+            if (Marshal.IsComObject(advancedSettings) && advancedSettings is IDispatchRaw dispatch)
+            {
+                SetLoadBalanceInfoRawBstr(dispatch, []);
+                return;
+            }
+
+            SetOptionalProperty(advancedSettings, "LoadBalanceInfo", string.Empty);
         }
-        catch
+        catch (Exception exception) when (IsInteropFailure(exception))
         {
-            _connectionRequested = false;
-            SetState(RdpConnectionState.Disconnected, $"Falha ao iniciar a conexão com {Server}.");
-            throw;
+            // Controle não expõe LoadBalanceInfo neste modo direto.
+        }
+    }
+
+    private static int ResolveLoadBalanceInfoDispId(IDispatchRaw dispatch)
+    {
+        Guid iidNull = Guid.Empty;
+        int[] dispIds = new int[1];
+        int hr = dispatch.GetIDsOfNames(ref iidNull, ["LoadBalanceInfo"], 1, 0, dispIds);
+        if (hr < 0)
+        {
+            Marshal.ThrowExceptionForHR(hr);
+        }
+
+        return dispIds[0];
+    }
+
+    private static void SetLoadBalanceInfoRawBstr(IDispatchRaw dispatch, byte[] utf8Bytes)
+    {
+        int dispId = ResolveLoadBalanceInfoDispId(dispatch);
+        IntPtr bstr = utf8Bytes.Length == 0
+            ? SysAllocStringByteLen(null, 0)
+            : SysAllocStringByteLen(utf8Bytes, (uint)utf8Bytes.Length);
+        if (bstr == IntPtr.Zero)
+        {
+            throw new OutOfMemoryException("Falha ao alocar BSTR binário para LoadBalanceInfo via SysAllocStringByteLen.");
+        }
+
+        int variantSize = Marshal.SizeOf<NativeVariant>();
+        IntPtr pArg = Marshal.AllocCoTaskMem(variantSize);
+        IntPtr pNamedDispId = Marshal.AllocCoTaskMem(sizeof(int));
+        try
+        {
+            for (int i = 0; i < variantSize; i++)
+            {
+                Marshal.WriteByte(pArg, i, 0);
+            }
+
+            NativeVariant arg = new() { Vt = VtBstr, PtrVal = bstr };
+            Marshal.StructureToPtr(arg, pArg, fDeleteOld: false);
+            Marshal.WriteInt32(pNamedDispId, DispidPropertyPut);
+
+            DISPPARAMS dispParams = new()
+            {
+                rgvarg = pArg,
+                rgdispidNamedArgs = pNamedDispId,
+                cArgs = 1,
+                cNamedArgs = 1
+            };
+
+            Guid iidNull = Guid.Empty;
+            int hr = dispatch.Invoke(dispId, ref iidNull, 0, DispatchPropertyPut, ref dispParams, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (hr < 0)
+            {
+                Marshal.ThrowExceptionForHR(hr);
+            }
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(pNamedDispId);
+            Marshal.FreeCoTaskMem(pArg);
+            SysFreeString(bstr);
+        }
+    }
+
+    private static byte[] GetLoadBalanceInfoRawBstr(IDispatchRaw dispatch)
+    {
+        int dispId = ResolveLoadBalanceInfoDispId(dispatch);
+        int variantSize = Marshal.SizeOf<NativeVariant>();
+        IntPtr pResult = Marshal.AllocCoTaskMem(variantSize);
+        try
+        {
+            for (int i = 0; i < variantSize; i++)
+            {
+                Marshal.WriteByte(pResult, i, 0);
+            }
+
+            DISPPARAMS dispParams = new();
+            Guid iidNull = Guid.Empty;
+            int hr = dispatch.Invoke(dispId, ref iidNull, 0, DispatchPropertyGet, ref dispParams, pResult, IntPtr.Zero, IntPtr.Zero);
+            if (hr < 0)
+            {
+                Marshal.ThrowExceptionForHR(hr);
+            }
+
+            NativeVariant result = Marshal.PtrToStructure<NativeVariant>(pResult);
+            if (result.Vt != VtBstr || result.PtrVal == IntPtr.Zero)
+            {
+                return [];
+            }
+
+            uint byteLen = SysStringByteLen(result.PtrVal);
+            if (byteLen == 0)
+            {
+                return [];
+            }
+
+            byte[] buffer = new byte[byteLen];
+            Marshal.Copy(result.PtrVal, buffer, 0, (int)byteLen);
+            return buffer;
+        }
+        finally
+        {
+            _ = VariantClear(pResult);
+            Marshal.FreeCoTaskMem(pResult);
+        }
+    }
+
+    /// <summary>
+    /// Configura IMsRdpClientTransportSettings / IMsRdpClientTransportSettings2 antes de Connect().
+    /// Modo fail-closed: quando RD Gateway é obrigatório, qualquer ausência de interface, falta de suporte
+    /// ou erro COM aborta com exceção antes de Connect(), impedindo fallback para conexão direta.
+    /// </summary>
+    internal static void ConfigureTransportSettings(object client, RdpGatewaySettings gatewaySettings)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(gatewaySettings);
+
+        object? transportSettings = GetOptionalProperty(client, "TransportSettings4")
+            ?? GetOptionalProperty(client, "TransportSettings3")
+            ?? GetOptionalProperty(client, "TransportSettings2")
+            ?? GetOptionalProperty(client, "TransportSettings");
+
+        object? transportSettings2 = GetOptionalProperty(client, "TransportSettings4")
+            ?? GetOptionalProperty(client, "TransportSettings3")
+            ?? GetOptionalProperty(client, "TransportSettings2");
+
+        if (!gatewaySettings.Enabled)
+        {
+            // Isolamento explícito: garante que uma sessão direta nunca herde estado residual de RD Gateway.
+            if (transportSettings is not null)
+            {
+                SetOptionalProperty(transportSettings, "GatewayProfileUsageMethod", RdpGatewaySettings.ProfileModeDefault);
+                SetOptionalProperty(transportSettings, "GatewayUsageMethod", RdpGatewaySettings.UsageModeNoneDirect);
+                SetOptionalProperty(transportSettings, "GatewayHostname", string.Empty);
+            }
+
+            if (transportSettings2 is not null)
+            {
+                SetOptionalProperty(transportSettings2, "GatewayCredSharing", 0u);
+            }
+
+            return;
+        }
+
+        if (gatewaySettings.HasUnsupportedConfiguration)
+        {
+            throw new InvalidOperationException(
+                gatewaySettings.UnsupportedReason ?? "Configuração de RD Gateway incompatível; conexão abortada.");
+        }
+
+        if (!RdpGatewaySettings.TryValidateGatewayHostname(gatewaySettings.HostName, out string validHost, out string? hostError))
+        {
+            throw new InvalidOperationException(hostError ?? "Hostname de RD Gateway inválido; conexão abortada.");
+        }
+
+        if (gatewaySettings.UsageMethod != RdpGatewaySettings.UsageModeDirect
+            || gatewaySettings.ProfileUsageMethod != RdpGatewaySettings.ProfileModeExplicit
+            || !RdpGatewaySettings.IsSupportedCredentialsSource(gatewaySettings.CredentialsSource))
+        {
+            throw new InvalidOperationException("Política de RD Gateway não suportada pelo modo obrigatório fail-closed.");
+        }
+
+        if (transportSettings is null)
+        {
+            throw new InvalidOperationException(
+                "O controle ActiveX RDP instalado não expõe IMsRdpClientTransportSettings; conexão abortada para impedir fallback direto sem RD Gateway.");
+        }
+
+        int isSupported = Convert.ToInt32(GetProperty(transportSettings, "GatewayIsSupported"), CultureInfo.InvariantCulture);
+        if (isSupported == 0)
+        {
+            throw new InvalidOperationException(
+                "O controle ActiveX RDP instalado não suporta RD Gateway (GatewayIsSupported=0); conexão abortada para impedir fallback direto.");
+        }
+
+        // Escrita obrigatória (fail-closed: sem engolir exceções COM).
+        SetProperty(transportSettings, "GatewayProfileUsageMethod", gatewaySettings.ProfileUsageMethod);
+        SetProperty(transportSettings, "GatewayUsageMethod", gatewaySettings.UsageMethod);
+        SetProperty(transportSettings, "GatewayHostname", validHost);
+        SetProperty(transportSettings, "GatewayCredsSource", gatewaySettings.CredentialsSource);
+
+        if (gatewaySettings.CredentialSharing)
+        {
+            if (transportSettings2 is null)
+            {
+                throw new InvalidOperationException(
+                    "O controle ActiveX RDP instalado não expõe IMsRdpClientTransportSettings2 para configurar compartilhamento de credenciais de RD Gateway.");
+            }
+
+            SetProperty(transportSettings2, "GatewayCredSharing", 1u);
+        }
+        else if (transportSettings2 is not null)
+        {
+            SetProperty(transportSettings2, "GatewayCredSharing", 0u);
+        }
+
+        // Leitura defensiva (read-back) para confirmar aplicação efetiva antes de Connect().
+        uint appliedUsage = Convert.ToUInt32(GetProperty(transportSettings, "GatewayUsageMethod"), CultureInfo.InvariantCulture);
+        string? appliedHost = Convert.ToString(GetProperty(transportSettings, "GatewayHostname"), CultureInfo.InvariantCulture)?.Trim();
+        if (appliedUsage != RdpGatewaySettings.UsageModeDirect
+            || !string.Equals(appliedHost, validHost, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "Falha na confirmação de leitura das propriedades obrigatórias de RD Gateway no ActiveX; conexão abortada.");
         }
     }
 
@@ -306,6 +849,7 @@ internal sealed class RdpClientHost : AxHost
     {
         _stateTimer.Stop();
         _resizeTimer.Stop();
+        DetachInputWindowInterceptor();
 
         if (_client is not null)
         {
@@ -465,6 +1009,8 @@ internal sealed class RdpClientHost : AxHost
             _disposed = true;
             _stateTimer.Stop();
             _resizeTimer.Stop();
+            _inputWindowInterceptor.Dispose();
+            LocalShortcutRequested = null;
 
             if (ConnectionState != RdpConnectionState.Disconnected)
             {
@@ -531,6 +1077,11 @@ internal sealed class RdpClientHost : AxHost
 
             if (state == ConnectionState)
             {
+                if (state is RdpConnectionState.Connecting or RdpConnectionState.Connected or RdpConnectionState.LoggedIn)
+                {
+                    EnsureInputWindowAttached();
+                }
+
                 return;
             }
 
@@ -548,6 +1099,11 @@ internal sealed class RdpClientHost : AxHost
             {
                 _connectionRequested = false;
                 _stateTimer.Stop();
+                DetachInputWindowInterceptor();
+            }
+            else
+            {
+                EnsureInputWindowAttached();
             }
         }
         catch (Exception exception) when (IsInteropFailure(exception))
@@ -583,17 +1139,23 @@ internal sealed class RdpClientHost : AxHost
 
     private void OnConnecting()
     {
+        RecordSanitizedDiagnostic("OnConnecting");
+        EnsureInputWindowAttached();
         SetState(RdpConnectionState.Connecting, $"Conectando a {Server}...");
     }
 
     private void OnConnected()
     {
+        RecordSanitizedDiagnostic("OnConnected");
+        EnsureInputWindowAttached();
         SetState(RdpConnectionState.Connected, $"Conectado a {Server}; aguardando login.");
         ScheduleSessionResize();
     }
 
     private void OnLoginComplete()
     {
+        RecordSanitizedDiagnostic("OnLoginComplete");
+        EnsureInputWindowAttached();
         SetState(RdpConnectionState.LoggedIn, $"Login concluído em {Server}.");
         ScheduleSessionResize();
     }
@@ -603,8 +1165,18 @@ internal sealed class RdpClientHost : AxHost
         _connectionRequested = false;
         _stateTimer.Stop();
         _resizeTimer.Stop();
-        string suffix = reason == 0 ? string.Empty : $" (código {reason})";
-        SetState(RdpConnectionState.Disconnected, $"Sessão RDP desconectada{suffix}.");
+        DetachInputWindowInterceptor();
+
+        int extendedReason = ReadExtendedDisconnectReason();
+        string description = ReadErrorDescription(reason, extendedReason);
+        LastDisconnectReason = reason;
+        LastExtendedDisconnectReason = extendedReason;
+        LastDisconnectDescription = description;
+
+        RecordSanitizedDiagnostic($"OnDisconnected(reason={reason},ext={extendedReason})");
+
+        string message = BuildDisconnectMessage(reason, extendedReason, description);
+        SetState(RdpConnectionState.Disconnected, message);
     }
 
     private void OnFatalError(int errorCode)
@@ -612,12 +1184,89 @@ internal sealed class RdpClientHost : AxHost
         _connectionRequested = false;
         _stateTimer.Stop();
         _resizeTimer.Stop();
+        DetachInputWindowInterceptor();
+        RecordSanitizedDiagnostic($"OnFatalError(code={errorCode})");
         SetState(RdpConnectionState.Disconnected, $"Erro fatal do controle RDP (código {errorCode}).");
     }
 
     private void OnLogonError(int errorCode)
     {
+        RecordSanitizedDiagnostic($"OnLogonError(code={errorCode})");
         SetState(RdpConnectionState.Connected, $"Falha de login em {Server} (código {errorCode}).");
+    }
+
+    internal static string BuildDisconnectMessage(int reason, int extendedReason, string? description)
+    {
+        if (reason == 0 && extendedReason == 0)
+        {
+            return "Sessão RDP desconectada.";
+        }
+
+        string codePart = extendedReason != 0
+            ? $"código {reason}, estendido {extendedReason}"
+            : $"código {reason}";
+
+        string cleanDesc = string.IsNullOrWhiteSpace(description)
+            ? string.Empty
+            : description.Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal).Trim();
+
+        return cleanDesc.Length > 0
+            ? $"Sessão RDP desconectada ({codePart}): {cleanDesc}"
+            : $"Sessão RDP desconectada ({codePart}).";
+    }
+
+    private int ReadExtendedDisconnectReason()
+    {
+        if (_client is null)
+        {
+            return 0;
+        }
+
+        try
+        {
+            object? value = GetOptionalProperty(_client, "ExtendedDisconnectReason");
+            return value is not null ? Convert.ToInt32(value, CultureInfo.InvariantCulture) : 0;
+        }
+        catch (Exception exception) when (IsInteropFailure(exception) || exception is FormatException or InvalidCastException)
+        {
+            return 0;
+        }
+    }
+
+    private string ReadErrorDescription(int reason, int extendedReason)
+    {
+        if (_client is null || (reason == 0 && extendedReason == 0))
+        {
+            return string.Empty;
+        }
+
+        try
+        {
+            object? desc = _client.GetType().InvokeMember(
+                "GetErrorDescription",
+                BindingFlags.InvokeMethod,
+                binder: null,
+                _client,
+                [unchecked((uint)reason), unchecked((uint)extendedReason)],
+                CultureInfo.InvariantCulture);
+            return Convert.ToString(desc, CultureInfo.InvariantCulture)?.Trim() ?? string.Empty;
+        }
+        catch (Exception exception) when (IsInteropFailure(exception))
+        {
+            return string.Empty;
+        }
+    }
+
+    private void RecordSanitizedDiagnostic(string entry)
+    {
+        if (_sanitizedDiagnosticEvents.Count >= 64)
+        {
+            _sanitizedDiagnosticEvents.RemoveAt(0);
+        }
+
+        string stamped = $"{DateTime.UtcNow:HH:mm:ss.fff}Z {entry}";
+        _sanitizedDiagnosticEvents.Add(stamped);
+        System.Diagnostics.Trace.WriteLine($"[PRDC.RDP] {stamped}");
     }
 
     private void ScheduleSessionResize()
@@ -750,9 +1399,184 @@ internal sealed class RdpClientHost : AxHost
             or TargetInvocationException;
     }
 
+    private const ushort VtBstr = 8;
+    private const ushort DispatchPropertyGet = 2;
+    private const ushort DispatchPropertyPut = 4;
+    private const int DispidPropertyPut = -3;
+
+    [DllImport("oleaut32.dll")]
+    private static extern IntPtr SysAllocStringByteLen(byte[]? psz, uint len);
+
+    [DllImport("oleaut32.dll")]
+    private static extern uint SysStringByteLen(IntPtr bstr);
+
+    [DllImport("oleaut32.dll")]
+    private static extern void SysFreeString(IntPtr bstr);
+
+    [DllImport("oleaut32.dll")]
+    private static extern int VariantClear(IntPtr pvarg);
+
+    [StructLayout(LayoutKind.Explicit, Size = 24)]
+    private struct NativeVariant
+    {
+        [FieldOffset(0)]
+        public ushort Vt;
+
+        [FieldOffset(8)]
+        public IntPtr PtrVal;
+    }
+
     [DllImport("user32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool PrintWindow(IntPtr window, IntPtr targetDeviceContext, uint flags);
+
+    private delegate bool EnumChildWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool EnumChildWindows(IntPtr hWndParent, EnumChildWindowsProc lpEnumFunc, IntPtr lParam);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    private static Keys ReadCurrentModifierKeys()
+    {
+        Keys modifiers = Control.ModifierKeys;
+        if (modifiers != Keys.None)
+        {
+            return modifiers;
+        }
+
+        Keys asyncModifiers = Keys.None;
+        if ((GetAsyncKeyState((int)Keys.ControlKey) & 0x8000) != 0)
+        {
+            asyncModifiers |= Keys.Control;
+        }
+
+        if ((GetAsyncKeyState((int)Keys.ShiftKey) & 0x8000) != 0)
+        {
+            asyncModifiers |= Keys.Shift;
+        }
+
+        if ((GetAsyncKeyState((int)Keys.Menu) & 0x8000) != 0)
+        {
+            asyncModifiers |= Keys.Alt;
+        }
+
+        return asyncModifiers;
+    }
+
+    /// <summary>
+    /// Subclassifica exclusivamente o HWND nativo IHWindowClass criado pela mstscax.dll em thread dedicada
+    /// de entrada (fora do message loop STA do WinForms), interceptando somente Ctrl+Shift+R e Ctrl+Shift+D
+    /// sem hooks globais de teclado, sem polling e sem alterar KeyboardHookMode.
+    /// </summary>
+    private sealed class RdpInputWindowInterceptor : NativeWindow, IDisposable
+    {
+        private readonly object _sync = new();
+        private readonly Action<Keys> _onShortcutIntercepted;
+        private Func<Keys> _modifierKeysProvider;
+        private volatile bool _disposed;
+
+        public RdpInputWindowInterceptor(Action<Keys> onShortcutIntercepted, Func<Keys>? modifierKeysProvider = null)
+        {
+            _onShortcutIntercepted = onShortcutIntercepted;
+            _modifierKeysProvider = modifierKeysProvider ?? ReadCurrentModifierKeys;
+        }
+
+        public void SetModifierKeysProvider(Func<Keys>? provider)
+        {
+            _modifierKeysProvider = provider ?? ReadCurrentModifierKeys;
+        }
+
+        public bool Attach(IntPtr hWnd)
+        {
+            if (hWnd == IntPtr.Zero || _disposed)
+            {
+                return false;
+            }
+
+            lock (_sync)
+            {
+                if (_disposed)
+                {
+                    return false;
+                }
+
+                if (Handle == hWnd)
+                {
+                    return true;
+                }
+
+                DetachLocked();
+                if (!IsWindow(hWnd))
+                {
+                    return false;
+                }
+
+                AssignHandle(hWnd);
+                return Handle == hWnd;
+            }
+        }
+
+        public void Detach()
+        {
+            lock (_sync)
+            {
+                DetachLocked();
+            }
+        }
+
+        public void Dispose()
+        {
+            _disposed = true;
+            Detach();
+        }
+
+        private void DetachLocked()
+        {
+            if (Handle != IntPtr.Zero)
+            {
+                ReleaseHandle();
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (!_disposed && m.Msg is WmKeyDown or WmSysKeyDown)
+            {
+                Keys keyCode = (Keys)(int)m.WParam & Keys.KeyCode;
+                if (keyCode is Keys.R or Keys.D)
+                {
+                    Keys modifiers = _modifierKeysProvider();
+                    Keys keyData = keyCode | modifiers;
+                    if (IsNativeInputManagedShortcut(keyData))
+                    {
+                        bool isAutoRepeat = (((long)m.LParam) & (1L << 30)) != 0;
+                        if (!isAutoRepeat)
+                        {
+                            _onShortcutIntercepted(keyData);
+                        }
+
+                        return;
+                    }
+                }
+            }
+
+            base.WndProc(ref m);
+        }
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(
@@ -838,5 +1662,50 @@ internal sealed class RdpClientHost : AxHost
         public void OnFatalError(int errorCode) => owner.OnFatalError(errorCode);
 
         public void OnLogonError(int errorCode) => owner.OnLogonError(errorCode);
+    }
+}
+
+[ComImport]
+[Guid("00020400-0000-0000-C000-000000000046")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IDispatchRaw
+{
+    [PreserveSig]
+    int GetTypeInfoCount(out uint pctinfo);
+
+    [PreserveSig]
+    int GetTypeInfo(uint iTInfo, uint lcid, out IntPtr ppTInfo);
+
+    [PreserveSig]
+    int GetIDsOfNames(
+        ref Guid riid,
+        [MarshalAs(UnmanagedType.LPArray, ArraySubType = UnmanagedType.LPWStr)] string[] rgszNames,
+        uint cNames,
+        uint lcid,
+        [MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 2)][Out] int[] rgDispId);
+
+    [PreserveSig]
+    int Invoke(
+        int dispIdMember,
+        ref Guid riid,
+        uint lcid,
+        ushort wFlags,
+        ref DISPPARAMS pDispParams,
+        IntPtr pVarResult,
+        IntPtr pExcepInfo,
+        IntPtr puArgErr);
+}
+
+[ComImport]
+[Guid("FDD029F9-9574-4DEF-8529-64B521CCCAA4")]
+[InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+internal interface IMsRdpPreferredRedirectionInfo
+{
+    bool UseRedirectionServerName
+    {
+        [param: MarshalAs(UnmanagedType.VariantBool)]
+        set;
+        [return: MarshalAs(UnmanagedType.VariantBool)]
+        get;
     }
 }

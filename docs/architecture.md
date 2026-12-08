@@ -1,4 +1,4 @@
-# PRDC Architecture & Engineering Reference (v1.5.0)
+# PRDC Architecture & Engineering Reference (v1.6.0)
 
 PRDC is a focused Remote Desktop connection manager for Windows built on .NET 10 (Windows Forms). It provides unified management for traditional RDCMan `.rdg` files and Apache Guacamole portals inside a persistent, multi-source workspace.
 
@@ -100,7 +100,7 @@ internal sealed class SessionContext
 - **Stable Host Container & Transactional Transfers (`SessionHostContainer` / `SessionTransferCoordinator`):** Each `RdpSession` holds a 1:1 `SessionHostContainer : UserControl` that owns the native transport control (`RdpClientHost` or `GuacamoleSessionHost`). `TabPage` acts as a disposable visual view; `SessionTransferCoordinator` handles both intra-window reordering and cross-window movement atomically (blocking unsafe states such as `Connecting` cross-window, `IsLogOffPending`, `IsClosing`, or reentrant transfers), with atomic rollback and host preservation even if rollback fails.
 - **Shared Tab Strip UX (`SessionTabStripController`):** Both `MainForm` and `SessionWindowForm` delegate owner-drawn tab rendering, close buttons, multi-window context menus, and intra-window / cross-window / tear-off drag-and-drop to `SessionTabStripController`.
 - **Context Binding:** When `SessionManager.GetOrCreate` creates a session, it assigns `session.Context = new SessionContext(source.Id, source.DisplayName, server.Element, session)` so session lookups, source closing (`CloseSessionsForSource`), tab reordering, and tab-to-active-source synchronization remain isolated across homonymous servers from distinct origins.
-- Native RDP sessions use `RdpClientHost` (`mstscax.dll`) with cascading dynamic COM fallback (`MsRdpClient11` down to `MsRdpClient6`).
+- Native RDP sessions use `RdpClientHost` (`mstscax.dll`) with cascading dynamic COM fallback (`MsRdpClient11` down to `MsRdpClient6`), fail-closed RD Gateway (`IMsRdpClientTransportSettings`/`2`) and RD Connection Broker (`LoadBalanceInfo` via binary `SysAllocStringByteLen` + `IDispatch`, `IMsRdpPreferredRedirectionInfo.UseRedirectionServerName`) configuration with read-back verification, and scoped `NativeWindow` interception on `IHWindowClass` (`RdpInputWindowInterceptor`) for `Ctrl+Shift+R` and `Ctrl+Shift+D`.
 - Guacamole sessions use `GuacamoleSessionHost` (Microsoft Edge WebView2 with `ReparentableWebView2` public `OnParentChanged`/`OnLocationChanged` top-level rebinding and no private reflection) with fail-closed URI origin/path canonicalization (`IsAllowedUri`).
 
 ### 2.3. Shared WebView2 Environment Pool (`WebView2EnvironmentPool`)
@@ -208,4 +208,5 @@ Queries are tokenized by whitespace and evaluated using a weighted scoring model
 - **No Plaintext Credential Persistence:** Plaintext passwords, auth tokens, and private keys are never written to `workspace.json`, local caches, or logs.
 - **Isolated User Profiles:** Guacamole WebView2 profiles are partitioned per portal under `%LOCALAPPDATA%\PRDC\WebView2\portals\{portalId:N}\`.
 - **Fail-Closed Guacamole Navigation Filtering (`GuacamoleSessionHost.IsAllowedUri`):** Enforces scheme/host/port matching, rejects `UserInfo`/`@` in authority, validates normalized paths against traversal (including percent-encoded/UTF-8 and matrix segments), and isolates tunnel endpoints (`/api/session/tunnels/.../protocol` and `/api/tokens`).
-- **Native Security Controls:** Remote RDP sessions use the native Windows `mstscax.dll` credential dialogs and support CredSSP and NLA (Network Level Authentication).
+- **Native Security Controls:** Remote RDP sessions use the native Windows `mstscax.dll` credential dialogs, enforce CredSSP/NLA (`AuthenticationLevel = 2`, `EnableCredSspSupport = true`), and keep RD Gateway / RD Connection Broker fail-closed without silent fallback to direct connections.
+- **RDP Import Sanitization (`RFC-014`):** `RdpFileParser` immediately redacts sensitive and binary attributes (`password*`, `secret*`, `token*`, `cookie*`, `ticket*`, `otp*`, `:b:`) before mapping/preview, and `RdpImportService` applies changes transactionally with full rollback on cancellation or failure. Original `.rdp` signatures (`signscope`/`signature`) are not carried into `.rdg` files; TLS/CredSSP certificate validation by `mstscax.dll` remains active.

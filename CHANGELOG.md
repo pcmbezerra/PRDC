@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-08
+
+### Added
+
+- **RFC-014 — Importação de Arquivos `.rdp` (`CLOSED`):**
+  - **Parser determinístico e isolado (`RdpFileParser`):** leitura sem dependências externas nem invocação de `mstsc.exe`, suporte a UTF-16 LE/BE, UTF-8 e ANSI/Latin1, preservação de IPv6 (`[2001:db8::1]:3389`), rejeição de hosts numéricos ambíguos, detecção de conflitos `full address` vs `server port` e redação imediata de atributos sensíveis/binários (`password*`, `secret*`, `token*`, `cookie*`, `ticket*`, `otp*`, `:b:`).
+  - **Mapeamento conservador RDP → RDG (`RdpImportMapper`):** classificação explícita de propriedades (`Compatível`, `Informativa`, `Crítica bloqueante`), com bloqueio por padrão de incompatibilidades de porta (`!= 3389`), transporte, `Restricted Admin`, `RemoteApp` e downgrade de segurança (`AuthenticationLevel` / `EnableCredSspSupport`).
+  - **Pré-visualização não mutante e commit transacional (`RdpImportPreviewDialog` + `RdpImportService`):** importação individual, múltipla e recursiva de pastas (convertidas em grupos RDG), processamento assíncrono em `PreparedRdpBatch` com cancelamento cooperativo, criação staged de `<Novo arquivo RDG...>`, detecção de duplicidades e rollback atômico preservando sessões abertas, Favoritos e Quick Open (`Ctrl+P`).
+- **RFC-014.1 — Suporte a RD Gateway (`CLOSED`):**
+  - Importação e persistência de `<gatewaySettings>` em RDG (sem segredos) e aplicação **fail-closed** via `IMsRdpClientTransportSettings` / `IMsRdpClientTransportSettings2` com confirmação read-back antes de `Connect()` (impedindo fallback silencioso para conexão direta) e isolamento explícito entre sessões diretas e com Gateway.
+- **RFC-014.2 — Suporte a RD Connection Broker & Server Redirection (`CLOSED`):**
+  - Persistência de `<connectionSettings>` (`loadBalanceInfo` e `useRedirectionServerName`) e aplicação via `IMsRdpClientAdvancedSettings.LoadBalanceInfo` + `IMsRdpPreferredRedirectionInfo.UseRedirectionServerName` com read-back obrigatório.
+- **Documentação, Governança e Suíte de Regressão `1.6.0`:**
+  - Baseline automatizada ampliada para **157/157 testes obrigatórios** (`129` preservados da `v1.5.0` + `28` novos testes unitários, de integração STA, ActiveX COM e isolamento multi-janela).
+  - Novo contexto oficial [`docs/project/PRDC_MASTER_CONTEXT_v1.6.0.md`](docs/project/PRDC_MASTER_CONTEXT_v1.6.0.md) e checklist [`docs/project/PRDC_HOMOLOGATION_CHECKLIST_v1.6.0.md`](docs/project/PRDC_HOMOLOGATION_CHECKLIST_v1.6.0.md) com homologações manuais aprovadas em `08/12/2026`.
+
+### Fixed
+
+- **BUG-09 (`RdpClientHost` / `LoadBalanceInfo` BSTR binário):** Substituição da conversão padrão gerenciada por alocação binária exata via `SysAllocStringByteLen` + `IDispatch` nativo (`VariantClear` + `SysFreeString`), eliminando padding indevido em tokens UTF-8 de comprimento ímpar e resolvendo o erro estendido `1040` (`0x410`) em Connection Brokers corporativos.
+- **BUG-10 (`RdpImportPreviewDialog`):** Correção do layout do rodapé com `TableLayoutPanel` e `FlowLayoutPanel` para manter os botões `Importar` e `Cancelar` visíveis, habilitados e acessíveis em todas as escalas de DPI e temas.
+- **BUG-11 (`RdpClientHost.RdpInputWindowInterceptor` + `MainForm`):** Interceptação nativa escopada (`NativeWindow`) sobre `IHWindowClass` da `mstscax.dll` (que opera em thread dedicada fora do message loop STA) para capturar exclusivamente `Ctrl+Shift+R` e `Ctrl+Shift+D` com foco dentro da sessão RDP conectada — em janela principal, tela cheia (`F11`) e janelas secundárias — sem hooks globais de teclado, sem polling e preservando integralmente as demais teclas na sessão remota.
+
 ## [1.5.0] - 2026-12-03
 
 ### Added

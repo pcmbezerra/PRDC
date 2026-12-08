@@ -29,6 +29,10 @@ internal static class Program
         }
 
         string? jsonOutputPath = GetArgValue(args, "--json-out");
+        if (args.Contains("--rdp-import", StringComparer.Ordinal))
+        {
+            return RunRdpImportBenchmarks(jsonOutputPath);
+        }
         int processIterations = ParsePositiveIntArg(args, "--process-iterations", 15);
         int warmStartupIterations = ParsePositiveIntArg(args, "--warm-iterations", 20);
         int treeIterations = ParsePositiveIntArg(args, "--tree-iterations", 15);
@@ -769,6 +773,96 @@ internal static class Program
                 Directory.Delete(RootDirectory, recursive: true);
             }
         }
+    }
+
+    private static int RunRdpImportBenchmarks(string? jsonOutputPath)
+    {
+        InitializeWinForms();
+        using IsolatedBenchmarkEnvironment env = new();
+
+        int[] batchSizes = [100, 1_000, 10_000];
+        List<object> batchReports = [];
+
+        Console.WriteLine("============================================================");
+        Console.WriteLine("PRDC RFC-014 RDP Import Benchmarks (100 / 1.000 / 10.000)");
+        Console.WriteLine("============================================================");
+
+        foreach (int count in batchSizes)
+        {
+            string batchDir = Path.Combine(env.RootDirectory, $"rdp-batch-{count}");
+            Directory.CreateDirectory(batchDir);
+
+            const int groupBuckets = 10;
+            for (int g = 0; g < groupBuckets; g++)
+            {
+                Directory.CreateDirectory(Path.Combine(batchDir, $"Site-{g:D2}"));
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                string groupDir = Path.Combine(batchDir, $"Site-{i % groupBuckets:D2}");
+                string filePath = Path.Combine(groupDir, $"SRV-{i:D5}.rdp");
+                File.WriteAllText(
+                    filePath,
+                    $"full address:s:10.{(i / 65025) % 256}.{(i / 255) % 256}.{(i % 254) + 1}\r\n" +
+                    $"username:s:user{i}\r\ndesktopwidth:i:1920\r\nredirectclipboard:i:1\r\n",
+                    Encoding.UTF8);
+            }
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            long memBefore = GC.GetTotalMemory(true);
+
+            using MainForm form = new() { StartHostConnectionOnQuickOpen = false };
+            RdgFileSource rdg = RdgFileSource.CreateNew($"Import-{count}");
+            form.SetSource(rdg);
+
+            Stopwatch swScan = Stopwatch.StartNew();
+            RdpDirectoryScanResult scan = RdpImportService.ScanDirectorySafe(batchDir);
+            swScan.Stop();
+
+            Stopwatch swPlan = Stopwatch.StartNew();
+            RdpImportPlan plan = RdpImportService.BuildPlan(rdg, rdg.Roots[0], scan.Files, scan.SkippedReparseOrUnsafeCount);
+            swPlan.Stop();
+
+            Stopwatch swApply = Stopwatch.StartNew();
+            RdpImportSummary summary = form.ApplyRdpImportPlan(plan);
+            swApply.Stop();
+
+            long memAfter = GC.GetTotalMemory(false);
+            double totalMs = swScan.Elapsed.TotalMilliseconds + swPlan.Elapsed.TotalMilliseconds + swApply.Elapsed.TotalMilliseconds;
+
+            Console.WriteLine(
+                $"[{count,5} arquivos] Scan={swScan.Elapsed.TotalMilliseconds,7:F2} ms | Plan={swPlan.Elapsed.TotalMilliseconds,7:F2} ms | Apply+Tree+Index={swApply.Elapsed.TotalMilliseconds,7:F2} ms | Total={totalMs,8:F2} ms | Imported={summary.ConnectionsImported} Groups={summary.GroupsCreated} | HeapDelta={(memAfter - memBefore) / (1024d * 1024d):F2} MB");
+
+            batchReports.Add(new
+            {
+                Files = count,
+                ScanMs = Math.Round(swScan.Elapsed.TotalMilliseconds, 2),
+                PlanMs = Math.Round(swPlan.Elapsed.TotalMilliseconds, 2),
+                ApplyAndUiMs = Math.Round(swApply.Elapsed.TotalMilliseconds, 2),
+                TotalMs = Math.Round(totalMs, 2),
+                Imported = summary.ConnectionsImported,
+                GroupsCreated = summary.GroupsCreated,
+                ManagedHeapDeltaMb = Math.Round((memAfter - memBefore) / (1024d * 1024d), 2)
+            });
+
+            Directory.Delete(batchDir, recursive: true);
+        }
+
+        if (!string.IsNullOrWhiteSpace(jsonOutputPath))
+        {
+            string fullOut = Path.GetFullPath(jsonOutputPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(fullOut)!);
+            File.WriteAllText(
+                fullOut,
+                JsonSerializer.Serialize(new { TimestampUtc = DateTimeOffset.UtcNow, Batches = batchReports }, new JsonSerializerOptions { WriteIndented = true }),
+                Encoding.UTF8);
+            Console.WriteLine($"JSON report written to: {fullOut}");
+        }
+
+        return 0;
     }
 }
 

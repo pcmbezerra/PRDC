@@ -45,7 +45,7 @@ jobs:
             --configuration Release `
             --no-build `
             --results-directory TestResults `
-            --minimum-expected-tests 129 `
+            --minimum-expected-tests 157 `
             --filter "TestCategory!=Environment" `
             --report-trx `
             --report-trx-filename "prdc-tests-$env:COMMIT_SHA.trx" `
@@ -56,7 +56,7 @@ jobs:
         shell: pwsh
         env:
           COMMIT_SHA: ${{ github.sha }}
-          MIN_EXPECTED_TESTS: "129"
+          MIN_EXPECTED_TESTS: "157"
         run: |
           $ErrorActionPreference = 'Stop'
           $trxPath = Join-Path "TestResults" "prdc-tests-$env:COMMIT_SHA.trx"

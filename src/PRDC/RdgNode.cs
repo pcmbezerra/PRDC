@@ -32,6 +32,12 @@ internal sealed class RdgNode(XElement element, RdgNodeKind kind)
     public string HostName =>
         FindChild(FindChild(Element, "properties"), "name")?.Value.Trim() ?? string.Empty;
 
+    public RdpGatewaySettings EffectiveGatewaySettings =>
+        RdpGatewaySettings.ResolveEffective(Element);
+
+    public RdpConnectionRoutingSettings EffectiveRoutingSettings =>
+        RdpConnectionRoutingSettings.ResolveEffective(Element);
+
     public bool IsExpanded =>
         bool.TryParse(FindChild(FindChild(Element, "properties"), "expanded")?.Value, out bool expanded)
         && expanded;

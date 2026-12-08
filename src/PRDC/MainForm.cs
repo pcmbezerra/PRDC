@@ -382,6 +382,9 @@ internal sealed class MainForm : Form, ISessionWindowHost
         _saveAllMenuItem.ShortcutKeys = Keys.Control | Keys.Shift | Keys.S;
         _closeFileMenuItem.Click += (_, _) => CloseSelectedSource();
 
+        ToolStripMenuItem importRdpFilesItem = new("Importar arquivos &RDP...", null, (_, _) => _ = ImportRdpFilesInteractiveAsync());
+        ToolStripMenuItem importRdpDirectoryItem = new("Importar &diretório RDP...", null, (_, _) => _ = ImportRdpDirectoryInteractiveAsync());
+
         ToolStripMenuItem loginGuacamoleItem = new("&Login no Guacamole...", null, (_, _) => LoginGuacamoleAsync())
         {
             ShortcutKeys = Keys.Control | Keys.Shift | Keys.G
@@ -401,6 +404,9 @@ internal sealed class MainForm : Form, ISessionWindowHost
             _saveAsMenuItem,
             _saveAllMenuItem,
             _closeFileMenuItem,
+            new ToolStripSeparator(),
+            importRdpFilesItem,
+            importRdpDirectoryItem,
             new ToolStripSeparator(),
             loginGuacamoleItem,
             _refreshGuacamoleMenuItem,
@@ -1495,6 +1501,494 @@ internal sealed class MainForm : Form, ISessionWindowHost
         MarkChanged(source, "Servidor adicionado.");
     }
 
+    private bool _isRdpImportInProgress;
+
+    private async Task ImportRdpFilesInteractiveAsync()
+    {
+        if (_isRdpImportInProgress)
+        {
+            return;
+        }
+
+        using OpenFileDialog dialog = new()
+        {
+            Title = "Importar arquivos RDP",
+            Filter = "Arquivos RDP (*.rdp)|*.rdp|Todos os arquivos (*.*)|*.*",
+            Multiselect = true
+        };
+
+        if (dialog.ShowDialog(this) != DialogResult.OK || dialog.FileNames.Length == 0)
+        {
+            return;
+        }
+
+        string[] selectedFiles = dialog.FileNames;
+        await ExecuteRdpImportFlowAsync(
+            progressTitle: "Analisando arquivos .rdp...",
+            prepareBatch: (ct, progress) =>
+                RdpImportService.PrepareBatchFromFiles(selectedFiles, ct, progress));
+    }
+
+    private async Task ImportRdpDirectoryInteractiveAsync()
+    {
+        if (_isRdpImportInProgress)
+        {
+            return;
+        }
+
+        using FolderBrowserDialog dialog = new()
+        {
+            Description = "Selecione o diretório contendo arquivos .rdp para importação recursiva",
+            UseDescriptionForTitle = true,
+            ShowNewFolderButton = false
+        };
+
+        if (dialog.ShowDialog(this) != DialogResult.OK || string.IsNullOrWhiteSpace(dialog.SelectedPath))
+        {
+            return;
+        }
+
+        string selectedDir = dialog.SelectedPath;
+        await ExecuteRdpImportFlowAsync(
+            progressTitle: "Analisando diretório .rdp...",
+            prepareBatch: (ct, progress) =>
+                RdpImportService.PrepareBatchFromDirectory(selectedDir, ct, progress));
+    }
+
+    private Task<RdpImportSummary?> ExecuteRdpImportFlowAsync(
+        string progressTitle,
+        Func<CancellationToken, IProgress<(int Processed, int Total)>, PreparedRdpBatch> prepareBatch)
+    {
+        return ExecuteRdpImportFlowCoreAsync(
+            progressTitle,
+            prepareBatch,
+            previewInteractionOverride: null,
+            suppressModalMessages: false,
+            onProgressShown: null);
+    }
+
+    internal Task<RdpImportSummary?> ExecuteRdpImportFlowForTestingAsync(
+        string progressTitle,
+        Func<CancellationToken, IProgress<(int Processed, int Total)>, PreparedRdpBatch> prepareBatch,
+        Func<RdpImportPreviewDialog, DialogResult>? previewInteractionOverride = null,
+        Action<Form>? onProgressShown = null)
+    {
+        return ExecuteRdpImportFlowCoreAsync(
+            progressTitle,
+            prepareBatch,
+            previewInteractionOverride,
+            suppressModalMessages: true,
+            onProgressShown: onProgressShown);
+    }
+
+    private async Task<RdpImportSummary?> ExecuteRdpImportFlowCoreAsync(
+        string progressTitle,
+        Func<CancellationToken, IProgress<(int Processed, int Total)>, PreparedRdpBatch> prepareBatch,
+        Func<RdpImportPreviewDialog, DialogResult>? previewInteractionOverride,
+        bool suppressModalMessages,
+        Action<Form>? onProgressShown)
+    {
+        if (_isRdpImportInProgress)
+        {
+            return null;
+        }
+
+        _isRdpImportInProgress = true;
+        List<RdgFileSource> stagedNewSources = [];
+        try
+        {
+            (RdgFileSource initialTargetSource, RdgNode initialTargetContainer) = GetOrCreateStagedRdgTargetForImport(stagedNewSources);
+            IReadOnlyList<RdgFileSource> writableSources = _sources.OfType<RdgFileSource>().Where(s => !s.IsMissing).ToArray();
+
+            using CancellationTokenSource cts = new();
+            PreparedRdpBatch? preparedBatch = null;
+            Exception? scanError = null;
+            bool scanCompleted = false;
+
+            using (Form progressDialog = new()
+            {
+                Text = "Importação RDP",
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ShowInTaskbar = false,
+                Opacity = Opacity,
+                ClientSize = new Size(380, 128)
+            })
+            {
+                Label lbl = new() { Text = progressTitle, Left = 16, Top = 16, AutoSize = true };
+                ProgressBar bar = new()
+                {
+                    Left = 16,
+                    Top = 44,
+                    Width = 348,
+                    Height = 20,
+                    Style = ProgressBarStyle.Marquee,
+                    MarqueeAnimationSpeed = 25
+                };
+                Button btnCancel = new() { Text = "Cancelar", Width = 90, Left = 274, Top = 80 };
+                btnCancel.Click += (_, _) =>
+                {
+                    if (!scanCompleted && !cts.IsCancellationRequested)
+                    {
+                        btnCancel.Enabled = false;
+                        lbl.Text = "Cancelando importação...";
+                        cts.Cancel();
+                    }
+                };
+                progressDialog.CancelButton = btnCancel;
+                progressDialog.Controls.AddRange([lbl, bar, btnCancel]);
+                ThemeManager.ApplyTheme(progressDialog);
+
+                progressDialog.FormClosing += (_, e) =>
+                {
+                    if (!scanCompleted)
+                    {
+                        e.Cancel = true;
+                        if (!cts.IsCancellationRequested)
+                        {
+                            btnCancel.Enabled = false;
+                            lbl.Text = "Cancelando importação...";
+                            cts.Cancel();
+                        }
+                    }
+                };
+
+                long lastProgressUiTick = 0;
+                Action<(int Processed, int Total)> applyProgressOnUi = report =>
+                {
+                    if (progressDialog.IsDisposed || cts.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    long now = Environment.TickCount64;
+                    if (report.Processed < report.Total && now - lastProgressUiTick < 50)
+                    {
+                        return;
+                    }
+
+                    lastProgressUiTick = now;
+                    lbl.Text = $"{progressTitle} ({report.Processed} / {report.Total})";
+                    if (report.Total > 0)
+                    {
+                        if (bar.Style != ProgressBarStyle.Continuous)
+                        {
+                            bar.Style = ProgressBarStyle.Continuous;
+                        }
+
+                        bar.Maximum = Math.Max(1, report.Total);
+                        bar.Value = Math.Clamp(report.Processed, 0, bar.Maximum);
+                    }
+                };
+
+                IProgress<(int Processed, int Total)> progressReporter = new DirectUiProgress<(int Processed, int Total)>(
+                    progressDialog,
+                    applyProgressOnUi);
+
+                if (IsHandleCreated && Visible)
+                {
+                    progressDialog.Show(this);
+                }
+                else
+                {
+                    progressDialog.CreateControl();
+                }
+
+                onProgressShown?.Invoke(progressDialog);
+                Application.DoEvents();
+
+                Task<PreparedRdpBatch> scanTask = Task.Run(() => prepareBatch(cts.Token, progressReporter), cts.Token);
+                try
+                {
+                    if (!suppressModalMessages && Application.MessageLoop)
+                    {
+                        preparedBatch = await scanTask;
+                    }
+                    else
+                    {
+                        while (!scanTask.IsCompleted)
+                        {
+                            Application.DoEvents();
+                            Thread.Sleep(5);
+                        }
+
+                        Application.DoEvents();
+                        preparedBatch = scanTask.GetAwaiter().GetResult();
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    scanError = null;
+                }
+                catch (Exception ex)
+                {
+                    scanError = ex;
+                }
+                finally
+                {
+                    scanCompleted = true;
+                    if (!progressDialog.IsDisposed)
+                    {
+                        progressDialog.Close();
+                    }
+                }
+            }
+
+            if (cts.IsCancellationRequested)
+            {
+                SetStatus("Importação RDP cancelada.");
+                return null;
+            }
+
+            if (scanError is not null)
+            {
+                if (!suppressModalMessages)
+                {
+                    MessageBox.Show(this, scanError.Message, "Erro na importação RDP", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+
+                SetStatus("Falha ao analisar arquivos .rdp.");
+                return null;
+            }
+
+            if (preparedBatch is null || (preparedBatch.Candidates.Count == 0 && preparedBatch.SkippedUnsafeCount == 0))
+            {
+                if (!suppressModalMessages)
+                {
+                    MessageBox.Show(this, "Nenhum arquivo .rdp foi encontrado.", "Importação RDP", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+
+                return null;
+            }
+
+            RdpImportPlan initialPlan = RdpImportService.BuildPlanFromPrepared(
+                initialTargetSource,
+                initialTargetContainer,
+                preparedBatch);
+
+            using RdpImportPreviewDialog preview = new(
+                writableSources,
+                initialPlan,
+                (selectedSource, selectedContainer) =>
+                    RdpImportService.BuildPlanFromPrepared(selectedSource, selectedContainer, preparedBatch),
+                Icon,
+                createNewSource: () => CreateStagedNewRdgSource(stagedNewSources));
+
+            DialogResult previewResult = previewInteractionOverride is not null
+                ? previewInteractionOverride(preview)
+                : preview.ShowDialog(this);
+
+            if (previewResult != DialogResult.OK)
+            {
+                SetStatus("Importação RDP cancelada.");
+                return null;
+            }
+
+            try
+            {
+                UseWaitCursor = true;
+                RdpImportSummary summary = ApplyRdpImportPlan(preview.CurrentPlan);
+                if (!suppressModalMessages)
+                {
+                    string summaryMessage =
+                        $"Arquivos analisados: {summary.FilesAnalyzed}\n" +
+                        $"Conexões importadas: {summary.ConnectionsImported}\n" +
+                        $"Grupos criados: {summary.GroupsCreated}\n" +
+                        $"Duplicidades ignoradas: {summary.DuplicatesIgnored}\n" +
+                        $"Conexões bloqueadas (incompatíveis): {summary.BlockedIncompatibleFiles}\n" +
+                        $"Arquivos inválidos: {summary.InvalidFiles}\n" +
+                        $"Avisos informativos: {summary.UnsupportedPropertiesCount - preview.CurrentPlan.UnsupportedCriticalTotal}\n" +
+                        $"Propriedades descartadas por segurança: {summary.SecurityBlockedPropertiesCount}";
+
+                    MessageBox.Show(this, summaryMessage, "Resumo da Importação RDP", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+
+                return summary;
+            }
+            catch (Exception ex)
+            {
+                if (!suppressModalMessages)
+                {
+                    MessageBox.Show(
+                        this,
+                        $"Falha durante a aplicação do lote; as alterações parciais foram revertidas.\n\n{ex.Message}",
+                        "Erro na importação RDP",
+                        MessageBoxButtons.OK,
+                        MessageBoxIcon.Error);
+                }
+
+                SetStatus("Importação RDP revertida após erro.");
+                return null;
+            }
+            finally
+            {
+                UseWaitCursor = false;
+            }
+        }
+        finally
+        {
+            _isRdpImportInProgress = false;
+            foreach (RdgFileSource staged in stagedNewSources)
+            {
+                if (!_sources.Contains(staged))
+                {
+                    staged.Dispose();
+                }
+            }
+        }
+    }
+
+    private sealed class DirectUiProgress<T>(Control targetControl, Action<T> handler) : IProgress<T>
+    {
+        public void Report(T value)
+        {
+            if (targetControl.IsDisposed || !targetControl.IsHandleCreated)
+            {
+                return;
+            }
+
+            if (targetControl.InvokeRequired)
+            {
+                try
+                {
+                    targetControl.BeginInvoke(handler, value);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Controle descartado durante cancelamento.
+                }
+                catch (InvalidOperationException)
+                {
+                    // Handle encerrado durante fechamento.
+                }
+            }
+            else
+            {
+                handler(value);
+            }
+        }
+    }
+
+    private (RdgFileSource Source, RdgNode Container) GetOrCreateStagedRdgTargetForImport(List<RdgFileSource> stagedSources)
+    {
+        RdgNode? container = GetContainerNode();
+        if (container is not null && GetSourceForNode(container) is RdgFileSource { IsMissing: false } selectedRdg)
+        {
+            return (selectedRdg, container);
+        }
+
+        if (_activeSource is RdgFileSource { IsMissing: false } activeRdg && activeRdg.Roots.Count > 0)
+        {
+            return (activeRdg, activeRdg.Roots[0]);
+        }
+
+        RdgFileSource? firstRdg = _sources.OfType<RdgFileSource>().FirstOrDefault(s => !s.IsMissing && s.Roots.Count > 0);
+        if (firstRdg is not null)
+        {
+            return (firstRdg, firstRdg.Roots[0]);
+        }
+
+        RdgFileSource staged = CreateStagedNewRdgSource(stagedSources);
+        return (staged, staged.Roots[0]);
+    }
+
+    private RdgFileSource CreateStagedNewRdgSource(List<RdgFileSource> stagedSources)
+    {
+        int candidateNumber = _untitledCounter + stagedSources.Count + 1;
+        RdgFileSource staged = RdgFileSource.CreateNew($"Sem título {candidateNumber}");
+        stagedSources.Add(staged);
+        return staged;
+    }
+
+    internal (RdgFileSource Source, RdgNode Container) EnsureWritableRdgTargetForImport()
+    {
+        RdgNode? container = GetContainerNode();
+        if (container is not null && GetSourceForNode(container) is RdgFileSource { IsMissing: false } selectedRdg)
+        {
+            return (selectedRdg, container);
+        }
+
+        if (_activeSource is RdgFileSource { IsMissing: false } activeRdg && activeRdg.Roots.Count > 0)
+        {
+            return (activeRdg, activeRdg.Roots[0]);
+        }
+
+        RdgFileSource? firstRdg = _sources.OfType<RdgFileSource>().FirstOrDefault(s => !s.IsMissing && s.Roots.Count > 0);
+        if (firstRdg is not null)
+        {
+            return (firstRdg, firstRdg.Roots[0]);
+        }
+
+        _untitledCounter++;
+        RdgFileSource newRdg = RdgFileSource.CreateNew($"Sem título {_untitledCounter}");
+        RegisterSource(newRdg);
+        _activeSource = newRdg;
+        PopulateTree();
+        return (newRdg, newRdg.Roots[0]);
+    }
+
+    internal RdpImportSummary ApplyRdpImportPlan(
+        RdpImportPlan plan,
+        CancellationToken cancellationToken = default,
+        int? injectFailureAfterImportedCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+
+        IConnectionSource? previousActiveSource = _activeSource;
+        bool wasTargetAlreadyRegistered = _sources.Contains(plan.TargetSource);
+
+        (RdpImportSummary summary, Action rollbackXml) = RdpImportService.ApplyPlanTransactional(
+            plan,
+            cancellationToken,
+            injectFailureAfterImportedCount);
+
+        if (summary.ConnectionsImported <= 0 && summary.GroupsCreated <= 0)
+        {
+            return summary;
+        }
+
+        bool stagedSourceRegistered = false;
+        try
+        {
+            if (!wasTargetAlreadyRegistered && plan.TargetSource is RdgFileSource stagedRdg)
+            {
+                _untitledCounter++;
+                RegisterSource(stagedRdg);
+                stagedSourceRegistered = true;
+                _activeSource = stagedRdg;
+            }
+
+            _searchCatalog.IndexSource(plan.TargetSource, _favoriteManager);
+            PopulateTree();
+            SelectSourceRootNode(plan.TargetSource);
+            MarkChanged(plan.TargetSource, $"Importadas {summary.ConnectionsImported} conexão(ões) RDP.");
+            return summary;
+        }
+        catch
+        {
+            rollbackXml();
+            if (stagedSourceRegistered)
+            {
+                plan.TargetSource.DirtyChanged -= OnSourceDirtyChanged;
+                _sources.Remove(plan.TargetSource);
+                _searchCatalog.RemoveSource(plan.TargetSource.Id);
+                _activeSource = previousActiveSource;
+                _untitledCounter = Math.Max(0, _untitledCounter - 1);
+            }
+            else
+            {
+                _searchCatalog.IndexSource(plan.TargetSource, _favoriteManager);
+            }
+
+            PopulateTree();
+            UpdateTitle();
+            UpdateCommands();
+            throw;
+        }
+    }
+
     private void EditSelectedNode()
     {
         if (_tree.SelectedNode?.Tag is FavoriteEntry fav)
@@ -1624,7 +2118,7 @@ internal sealed class MainForm : Form, ISessionWindowHost
             }
             else
             {
-                session.RdpHost!.ConnectTo(server.HostName);
+                session.RdpHost!.ConnectTo(server.HostName, server.EffectiveGatewaySettings, server.EffectiveRoutingSettings);
             }
 
             UpdateCommands();
@@ -1750,13 +2244,23 @@ internal sealed class MainForm : Form, ISessionWindowHost
         }
 
         string server = session.RdpHost!.Server;
+        RdpGatewaySettings? previousGateway = session.RdpHost.GatewaySettings;
+        RdpConnectionRoutingSettings? previousRouting = session.RdpHost.RoutingSettings;
+        RdpGatewaySettings effectiveGateway = session.ServerElement.Document is not null
+            ? RdpGatewaySettings.ResolveEffective(session.ServerElement)
+            : (previousGateway ?? RdpGatewaySettings.Disabled);
+        RdpConnectionRoutingSettings effectiveRouting = session.ServerElement.Document is not null
+            ? RdpConnectionRoutingSettings.ResolveEffective(session.ServerElement)
+            : (previousRouting ?? RdpConnectionRoutingSettings.None);
         session.DetachStateChanged(OnRdpConnectionStateChanged);
+        session.DetachLocalShortcutRequested(OnRdpLocalShortcutRequested);
 
         try
         {
             session.ReplaceNativeHost();
             session.AttachStateChanged(OnRdpConnectionStateChanged);
-            session.RdpHost.ConnectTo(server);
+            session.AttachLocalShortcutRequested(OnRdpLocalShortcutRequested);
+            session.RdpHost.ConnectTo(server, effectiveGateway, effectiveRouting);
             SetStatus($"Reconectando a {session.DisplayName}...");
         }
         catch (Exception exception) when (
@@ -1766,6 +2270,7 @@ internal sealed class MainForm : Form, ISessionWindowHost
                 or TargetInvocationException)
         {
             session.DetachStateChanged(OnRdpConnectionStateChanged);
+            session.DetachLocalShortcutRequested(OnRdpLocalShortcutRequested);
             var (title, message, icon) = FormatConnectionErrorMessage(exception, isGuacamole: false, isReconnect: true);
             MessageBox.Show(
                 this,
@@ -2347,6 +2852,42 @@ internal sealed class MainForm : Form, ISessionWindowHost
         UpdateSessionTitles();
         UpdateConnectionViews();
         UpdateCommands();
+    }
+
+    private async void OnRdpLocalShortcutRequested(object? sender, Keys keyData)
+    {
+        if (IsDisposed || Disposing)
+        {
+            return;
+        }
+
+        RdpSession? session = _sessionManager.FindByHost(sender);
+        if (session is null || session.IsDisposed || session.IsClosing)
+        {
+            return;
+        }
+
+        ISessionWindowHost? hostWindow = _windowManager.GetWindowForSession(session);
+        if (hostWindow is null || hostWindow.IsDisposed || !IsSessionWindowOpen(session))
+        {
+            return;
+        }
+
+        if (sender is RdpClientHost rdpHost && !ReferenceEquals(rdpHost.FindForm(), hostWindow.HostForm))
+        {
+            return;
+        }
+
+        if (keyData == (Keys.Control | Keys.Shift | Keys.R))
+        {
+            await ReconnectSessionAsync(session);
+            return;
+        }
+
+        if (keyData == (Keys.Control | Keys.Shift | Keys.D))
+        {
+            DisconnectSession(session);
+        }
     }
 
     private void RemoveSelectedNode()
@@ -3036,6 +3577,24 @@ internal sealed class MainForm : Form, ISessionWindowHost
             return true;
         }
 
+        if (keyData == (Keys.Control | Keys.Shift | Keys.R))
+        {
+            ReconnectSession();
+            return true;
+        }
+
+        if (keyData == (Keys.Control | Keys.Shift | Keys.D))
+        {
+            DisconnectSession();
+            return true;
+        }
+
+        if (keyData == (Keys.Control | Keys.W))
+        {
+            CloseCurrentSessionTab();
+            return true;
+        }
+
         if (keyData == Keys.F11)
         {
             ToggleFullScreen();
@@ -3331,7 +3890,7 @@ internal sealed class MainForm : Form, ISessionWindowHost
                 }
                 else
                 {
-                    session.RdpHost!.ConnectTo(serverNode.HostName);
+                    session.RdpHost!.ConnectTo(serverNode.HostName, serverNode.EffectiveGatewaySettings, serverNode.EffectiveRoutingSettings);
                 }
             }
 
@@ -3458,7 +4017,7 @@ internal sealed class MainForm : Form, ISessionWindowHost
                 }
                 else
                 {
-                    session.RdpHost!.ConnectTo(serverNode.HostName);
+                    session.RdpHost!.ConnectTo(serverNode.HostName, serverNode.EffectiveGatewaySettings, serverNode.EffectiveRoutingSettings);
                 }
             }
 
@@ -3658,6 +4217,7 @@ internal sealed class MainForm : Form, ISessionWindowHost
         }
 
         session.AttachStateChanged(OnRdpConnectionStateChanged);
+        session.AttachLocalShortcutRequested(OnRdpLocalShortcutRequested);
         session.Page.Tag = session;
         _sessionTabs.TabPages.Add(session.Page);
         _windowManager.RegisterSessionLocation(session, this);
@@ -3875,6 +4435,7 @@ internal sealed class MainForm : Form, ISessionWindowHost
             beforeDispose: closingSession =>
             {
                 closingSession.DetachStateChanged(OnRdpConnectionStateChanged);
+                closingSession.DetachLocalShortcutRequested(OnRdpLocalShortcutRequested);
                 _windowManager.UnregisterSessionLocation(closingSession);
 
                 TabControl? ownerTabs = hostWindow is not null && !hostWindow.IsDisposed
@@ -4616,6 +5177,22 @@ internal sealed class RdpSession : IDisposable
         else if (RdpHost is not null)
         {
             RdpHost.ConnectionStateChanged -= handler;
+        }
+    }
+
+    public void AttachLocalShortcutRequested(EventHandler<Keys> handler)
+    {
+        if (Kind == SessionKind.NativeRdp && RdpHost is not null)
+        {
+            RdpHost.LocalShortcutRequested += handler;
+        }
+    }
+
+    public void DetachLocalShortcutRequested(EventHandler<Keys> handler)
+    {
+        if (Kind == SessionKind.NativeRdp && RdpHost is not null)
+        {
+            RdpHost.LocalShortcutRequested -= handler;
         }
     }
 

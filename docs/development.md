@@ -46,7 +46,7 @@ dotnet test `
   --configuration Release `
   --no-build `
   --results-directory TestResults `
-  --minimum-expected-tests 129 `
+  --minimum-expected-tests 157 `
   --filter "TestCategory!=Environment" `
   --report-trx `
   --report-trx-filename prdc-tests-local.trx `
@@ -64,7 +64,7 @@ The benchmark harness isolates storage under `%TEMP%\PRDC.Benchmarks` and measur
 
 ## Release packaging (Windows x64)
 
-Generate clean distribution packages from the committed release state (`PRDC.csproj` version `1.5.0`):
+Generate clean distribution packages from the committed release state (`PRDC.csproj` version `1.6.0`):
 
 ```powershell
 # Framework-dependent (win-x64)
@@ -72,7 +72,7 @@ dotnet publish src/PRDC/PRDC.csproj `
   --configuration Release `
   --runtime win-x64 `
   --self-contained false `
-  --output artifacts/publish/PRDC-v1.5.0-win-x64
+  --output artifacts/publish/PRDC-v1.6.0-win-x64
 
 # Self-contained single-file (win-x64)
 dotnet publish src/PRDC/PRDC.csproj `
@@ -81,10 +81,10 @@ dotnet publish src/PRDC/PRDC.csproj `
   --self-contained true `
   -p:PublishSingleFile=true `
   -p:IncludeNativeLibrariesForSelfExtract=true `
-  --output artifacts/publish/PRDC-v1.5.0-win-x64-self-contained
+  --output artifacts/publish/PRDC-v1.6.0-win-x64-self-contained
 ```
 
-Generate ZIP archives and `SHA-256` checksums before release publication (see `docs/project/PRDC_HOMOLOGATION_CHECKLIST_v1.5.0.md`).
+Generate ZIP archives and `SHA-256` checksums before release publication (see `docs/project/PRDC_HOMOLOGATION_CHECKLIST_v1.6.0.md`).
 
 ## CI/CD Policy (LOCAL FIRST)
 

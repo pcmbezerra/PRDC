@@ -1,4 +1,4 @@
-# Guia do Usuário — PRDC (v1.5.0)
+# Guia do Usuário — PRDC (v1.6.0)
 
 Bem-vindo ao Guia Oficial do Usuário do **PRDC (Remote Desktop Connection Manager)**. Este documento apresenta todas as funcionalidades, atalhos e fluxos operacionais para administração ágil de conexões remotas.
 
@@ -110,7 +110,7 @@ O PRDC conecta-se diretamente a servidores Apache Guacamole via API REST e execu
   - Cada conexão abre em uma aba dedicada sem duplicar sessões já abertas.
   - Arraste qualquer aba horizontalmente na barra de abas para reordená-la à esquerda ou à direita sem desconectar ou recriar a sessão RDP ou Guacamole. Pressione `Esc` antes de soltar (ou solte fora de área válida) para cancelar o arraste.
   - O botão `×` na aba ou `Ctrl+W` encerra a sessão individualmente.
-  - Pressione `Ctrl+Shift+D` para desconectar a sessão em foco e `Ctrl+Shift+R` para reconectar.
+  - Pressione `Ctrl+Shift+D` para desconectar a sessão em foco e `Ctrl+Shift+R` para reconectar (ambos os atalhos funcionam inclusive quando o foco do teclado está dentro da sessão RDP conectada, na janela principal, em tela cheia ou em janelas secundárias).
 - **Múltiplas Janelas (`Multi-Window`):**
   - **Destacar aba:** clique com o botão direito sobre a aba → **Destacar para nova janela**, ou arraste a aba para uma área livre de qualquer monitor.
   - **Mover entre janelas e monitores:** arraste uma aba diretamente sobre a barra/janela de destino, ou use **Mover para janela >** no menu de contexto da aba. Janelas secundárias podem ser posicionadas livremente em outros monitores mantendo as sessões ativas.
@@ -118,6 +118,15 @@ O PRDC conecta-se diretamente a servidores Apache Guacamole via API REST e execu
   - **Ativação automática:** acionar uma conexão via Árvore, Favoritos ou Quick Open (`Ctrl+P`) quando ela já está aberta em uma janela secundária traz essa janela e a respectiva aba diretamente para foco.
 - **Modo Tela Cheia (`F11`):**
   - Ideal para sessões de longa duração. Pressione `F11` para ocultar os menus e barras de status do PRDC. Para retornar, pressione `Esc` ou `F11`.
+
+### 2.6. Importação de Arquivos `.rdp` (`RFC-014` / `RFC-014.1` / `RFC-014.2`)
+- **Formas de importação (`Arquivo > Importar .rdp...` / `Importar pasta de .rdp...`):**
+  - Importe um arquivo `.rdp` individual, múltiplos arquivos simultaneamente ou uma pasta inteira de forma recursiva (subpastas são convertidas automaticamente em grupos RDG).
+- **Pré-visualização não mutante e segurança:**
+  - Antes de alterar qualquer documento, a janela de prévia exibe o status de cada item (`Pronto`, `Com avisos`, `Duplicado` ou `Bloqueado`), permitindo escolher o arquivo `.rdg` e o grupo de destino (ou criar um novo RDG).
+  - Credenciais embutidas (`password 51`, tokens, atributos binários) são descartadas imediatamente na leitura e nunca gravadas no `.rdg`.
+  - Configurações de **RD Gateway** (`gatewayusagemethod:i:1`) e **RD Connection Broker** (`loadbalanceinfo`, `use redirection server name`) são preservadas em modo **fail-closed** (sem fallback para conexão direta).
+  - **Limitação conhecida:** a assinatura digital do arquivo `.rdp` original (`signscope`/`signature`) não é transportada ao formato `.rdg`; a validação criptográfica de certificados TLS/CredSSP pelo cliente RDP (`mstscax.dll`) permanece integralmente ativa.
 - **Temas Claro e Escuro:**
   - Acesse o menu `Exibir > Tema` e escolha entre `Claro`, `Escuro` ou `Usar tema do Windows`. A aplicação adapta-se em tempo real em todas as janelas sem necessidade de reinício.
 

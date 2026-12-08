@@ -18,6 +18,8 @@ internal sealed class RdgDocument
 
     public bool IsDirty { get; private set; }
 
+    internal void RestoreDirtyState(bool isDirty) => IsDirty = isDirty;
+
     public IReadOnlyList<RdgNode> Roots => _xml.Root?
         .Elements()
         .Select(RdgNode.Create)
@@ -75,7 +77,12 @@ internal sealed class RdgDocument
         return RdgNode.Create(element)!;
     }
 
-    public RdgNode AddServer(RdgNode parent, string displayName, string hostName)
+    public RdgNode AddServer(
+        RdgNode parent,
+        string displayName,
+        string hostName,
+        RdpGatewaySettings? gatewaySettings = null,
+        RdpConnectionRoutingSettings? routingSettings = null)
     {
         EnsureContainer(parent);
 
@@ -83,6 +90,34 @@ internal sealed class RdgDocument
             new XElement("properties",
                 new XElement("displayName", displayName.Trim()),
                 new XElement("name", hostName.Trim())));
+
+        if (gatewaySettings is not null)
+        {
+            if (gatewaySettings.Enabled)
+            {
+                element.Add(RdpGatewaySettings.CreateRdgElement(gatewaySettings));
+            }
+            else if (RdpGatewaySettings.ResolveEffective(parent.Element).Enabled)
+            {
+                // Conexão direta explícita sob grupo/arquivo com Gateway herdado ativo:
+                // bloqueia herança inadvertida gravando inherit="None" + enabled="False".
+                element.Add(RdpGatewaySettings.CreateRdgElement(RdpGatewaySettings.Disabled));
+            }
+        }
+
+        if (routingSettings is not null)
+        {
+            if (routingSettings.HasRouting)
+            {
+                element.Add(RdpConnectionRoutingSettings.CreateRdgElement(routingSettings));
+            }
+            else if (RdpConnectionRoutingSettings.ResolveEffective(parent.Element).HasRouting)
+            {
+                // Conexão sem broker/redirecionamento sob grupo/arquivo com roteamento herdado:
+                // bloqueia herança inadvertida gravando inherit="None" vazio/False.
+                element.Add(RdpConnectionRoutingSettings.CreateRdgElement(RdpConnectionRoutingSettings.None));
+            }
+        }
 
         parent.Element.Add(element);
         IsDirty = true;
