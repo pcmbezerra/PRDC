@@ -4,7 +4,7 @@
 |---|---|
 | **RFC** | `RFC-014` + `RFC-014.1` (RD Gateway) + `RFC-014.2` (RD Connection Broker & Server Redirection) |
 | **Baseline publicada** | `PRDC 1.5.0` (`v1.5.0` em `9fcf5c2`, `129` testes publicados; `main` em `4e71637`) |
-| **Versão-alvo planejada** | `PRDC 1.6.0` |
+| **Versão publicada** | `PRDC 1.6.0` (`v1.6.0` em `ead508f`, publicada em `08/12/2026`) |
 | **Status** | **CLOSED** (`RFC-014` + Hardening + `RFC-014.1` + `RFC-014.2` + `BUG-09`/`10`/`11` homologados em `08/12/2026`) |
 
 ---

@@ -1,6 +1,6 @@
 # PRDC v1.6.0 — Checklist de Homologação em Windows x64 Real
 
-> **Status da Release:** `PRDC 1.6.0` — **EM PREPARAÇÃO FINAL (Feature Freeze ativo; ainda não publicada)**.
+> **Status da Release:** `PRDC 1.6.0` — **PUBLICADA em `08/12/2026` (`v1.6.0` em `ead508f`; [GitHub Release](https://github.com/pcmbezerra/PRDC/releases/tag/v1.6.0)); Feature Freeze ENCERRADO**.
 > **Premissa:** Não utilizar dados, arquivos `.rdp`/`.rdg` reais de produção nem credenciais pessoais no repositório ou nos artefatos. Executar exclusivamente em endpoints autorizados.
 
 ---
@@ -76,4 +76,7 @@ dotnet publish src/PRDC/PRDC.csproj `
 
 - [x] Pacotes candidatos `PRDC-v1.6.0-win-x64.zip` e `PRDC-v1.6.0-win-x64-self-contained.zip` gerados e validados localmente (versão `1.6.0`, arquitetura `x64`, inicialização/encerramento, conteúdo limpo e hashes `SHA-256`).
 - [x] Homologação dos pacotes candidatos (`4/4`) aprovada pelo mantenedor em `08/12/2026`.
-- [ ] Commit autorizado da release `1.6.0`, reprodução definitiva dos pacotes a partir do commit, criação da tag `v1.6.0` e publicação da GitHub Release (em execução após autorização expressa).
+- [x] Commit autorizado da release `1.6.0` (`ead508f54e6c05f680644989d376b6dbdcce1171`), reprodução definitiva dos pacotes a partir do commit, criação da tag anotada `v1.6.0` (`22c849bebd076ee6c6ef6971d7aef07a979b6766`) e publicação da GitHub Release (`draft=false`, `prerelease=false`, 3 anexos verificados em `08/12/2026`):
+  - `PRDC-v1.6.0-win-x64.zip` (`1.108.859` bytes, SHA-256 `8dcdd19038b66c7b65f0434647b3a55fbd4b4ef5ebc496161573810e3cb0d998`)
+  - `PRDC-v1.6.0-win-x64-self-contained.zip` (`46.879.350` bytes, SHA-256 `8ddea3d1c8e5a81b3072b5f1ae4370f2e105aad6aeff0eb3f006abb98aafca4b`)
+  - `SHA256SUMS.txt` (`197` bytes, SHA-256 `80a74d0b22828f800f50f71dae4e615f429505f2e5fce97b9c1ede53e692df8a`)

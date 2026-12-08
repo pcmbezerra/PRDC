@@ -8,10 +8,12 @@
 
 | Campo | Valor |
 |---|---|
-| **Versão-alvo** | `PRDC 1.6.0` (**em preparação final / Feature Freeze ativo**, ainda não publicada) |
-| **Baseline anterior publicada** | `PRDC 1.5.0` (tag `v1.5.0` em `9fcf5c2`, publicada em `03/12/2026`) |
-| **Branch / HEAD base** | `main` (`4e71637` antes da consolidação local da `1.6.0`) |
-| **Feature Freeze** | **ATIVO** (nenhuma nova funcionalidade, dependência ou alteração de schema até publicação autorizada da `1.6.0`) |
+| **Versão atual** | `PRDC 1.6.0` (release estável publicada em `08/12/2026` — tag `v1.6.0` em `ead508f`) |
+| **Release GitHub** | [v1.6.0](https://github.com/pcmbezerra/PRDC/releases/tag/v1.6.0) |
+| **Release anterior** | [v1.5.0](https://github.com/pcmbezerra/PRDC/releases/tag/v1.5.0) (tag em `9fcf5c2`, publicada em `03/12/2026`) |
+| **Commit da release / Tag** | `ead508f54e6c05f680644989d376b6dbdcce1171` / tag anotada `v1.6.0` (`22c849bebd076ee6c6ef6971d7aef07a979b6766`) |
+| **Status** | **Release estável `1.6.0` publicada** |
+| **Feature Freeze** | **ENCERRADO** (após publicação confirmada da `v1.6.0` em `08/12/2026`; próximas RFCs elegíveis mediante autorização explícita) |
 | **RFC-014 / 014.1 / 014.2** | **CLOSED** (funcionalmente encerradas e homologadas pelo mantenedor em `08/12/2026`) |
 | **Defeitos `BUG-09`, `BUG-10`, `BUG-11`** | **CLOSED** (nenhum defeito conhecido em aberto) |
 | **Política de CI/Execução** | **LOCAL FIRST** (`.github/workflows/build.yml` restrito a `workflow_dispatch`) |
@@ -67,7 +69,11 @@
 ## 4. Indicadores de Qualidade e Homologação (`1.6.0`)
 
 - **Build Release x64 (`PRDC.sln`):** `0` erros, `0` warnings.
-- **NuGet Audit online:** executado sobre `PRDC.sln` (incluindo dependências transitivas) — ver relatório de preparação da `1.6.0`.
+- **NuGet Audit online:** executado sobre `PRDC.sln` (incluindo dependências transitivas) e `tools/PRDC.MultiWindowPoC`: **0 vulnerabilidades conhecidas**.
+- **Empacotamento definitivo publicado (`win-x64`, commit `ead508f54e6c05f680644989d376b6dbdcce1171`):**
+  - `PRDC-v1.6.0-win-x64.zip` (`1.108.859` bytes) — SHA-256 `8dcdd19038b66c7b65f0434647b3a55fbd4b4ef5ebc496161573810e3cb0d998`
+  - `PRDC-v1.6.0-win-x64-self-contained.zip` (`46.879.350` bytes) — SHA-256 `8ddea3d1c8e5a81b3072b5f1ae4370f2e105aad6aeff0eb3f006abb98aafca4b`
+  - `SHA256SUMS.txt` (`197` bytes) — SHA-256 `80a74d0b22828f800f50f71dae4e615f429505f2e5fce97b9c1ede53e692df8a`
 - **Baseline final de testes (`tests/PRDC.Tests`):** **157/157 testes obrigatórios aprovados** (`129` preservados da `v1.5.0` + `28` novos testes da `RFC-014` / `014.1` / `014.2` / `BUG-09` / `BUG-10` / `BUG-11`), validados em duas rodadas consecutivas offline (`--filter "TestCategory!=Environment"`, `0` falhas, `0` ignorados, TRX válido).
 - **Homologação manual aprovada pelo mantenedor em `08/12/2026`:**
   - Importação e compatibilidade (individual, múltipla, recursiva, grupo de destino, duplicidades, cancelamento/integridade, segurança/incompatibilidades, responsividade, Quick Open/Favoritos, persistência RDG, regressão): **APROVADO**.
@@ -85,7 +91,7 @@
 
 ---
 
-## 6. Próxima Etapa (Condicionada à Publicação da `1.6.0`)
+## 6. Próxima Etapa (Pós-Publicação da `1.6.0`)
 
-- **Feature Freeze ativo** até a conclusão da homologação dos pacotes candidatos `1.6.0` e publicação expressamente autorizada pelo mantenedor.
-- **Próxima RFC planejada:** **RFC-009 — Movimentação de Hosts e Subgrupos**, condicionada à publicação da `1.6.0` e autorização explícita futura.
+- **Feature Freeze ENCERRADO** após publicação confirmada da release estável `PRDC 1.6.0` (`v1.6.0` em `ead508f54e6c05f680644989d376b6dbdcce1171`).
+- **Próxima RFC planejada:** **RFC-009 — Movimentação de Hosts e Subgrupos**, condicionada à autorização explícita futura do mantenedor.
